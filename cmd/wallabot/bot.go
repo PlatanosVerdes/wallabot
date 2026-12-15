@@ -38,6 +38,8 @@ const (
 	buttonMuteSeller    = "S:"
 	buttonKeepSeller    = "c:"
 	buttonUnmuteSellers = "u:"
+	buttonSendHeld      = "q:"
+	buttonDropHeld      = "Q:"
 )
 
 // sentShown keeps the list of a search's listings well under Telegram's 4096 characters.
@@ -351,6 +353,12 @@ func (b *botState) onPress(ctx context.Context, press commands.Press) (string, *
 	case buttonSent:
 		return b.sent(ctx, chat, arg)
 
+	case buttonSendHeld:
+		return b.sendHeld(ctx, chat)
+
+	case buttonDropHeld:
+		return b.dropHeld(chat)
+
 	case buttonToggle:
 		search, err := b.people.Search(chat, arg)
 		if err != nil {
@@ -617,6 +625,78 @@ func (b *botState) album(press commands.Press, id string) (string, *telegram.Key
 		}
 	}()
 	return fmt.Sprintf("Te mando las %d fotos", len(rec.Photos)), nil, nil
+}
+
+func heldText(count int) string {
+	if count == 1 {
+		return "… y 1 anuncio más. ¿Quieres verlo?"
+	}
+	return fmt.Sprintf("… y %d anuncios más. ¿Quieres verlos?", count)
+}
+
+func heldKeys() *telegram.Keyboard {
+	return &telegram.Keyboard{Rows: [][]telegram.Button{{
+		{Text: "Sí", Data: buttonSendHeld, Style: "success"},
+		{Text: "No", Data: buttonDropHeld},
+	}}}
+}
+
+// sendHeld sends up to a round's worth; the rest is asked about again.
+func (b *botState) sendHeld(ctx context.Context, chat string) (string, *telegram.Keyboard, error) {
+	if !watching.TryLock() {
+		return commands.ErrBusy.Error(), nil, nil
+	}
+	defer watching.Unlock()
+	user, ok := b.people.Get(chat)
+	if !ok {
+		return "", nil, users.ErrUnknown
+	}
+	seen, err := watch.LoadSeen(userDir(b.cfg, chat))
+	if err != nil {
+		return "", nil, err
+	}
+	searches, _ := watched(user, "")
+	var notify watch.Notifier
+	if b.bot != nil {
+		notify = &messenger{bot: b.bot.To(chat)}
+	}
+	opt := watch.Options{MaxAlerts: b.cfg.WatchMaxAlerts, MutedSeller: mutedSeller(b.people, chat)}
+	catalogue := watch.NewCatalogue(newClient(b.cfg), b.cfg.WatchMinPause, b.cfg.WatchMaxPause)
+	res := watch.SendQueue(ctx, catalogue, seen, searches, notify, opt, b.log)
+	if len(res.Failures) > 0 {
+		return "", nil, fmt.Errorf("%s", res.Failures[0].Error)
+	}
+	if len(res.New) == 0 {
+		return "Ya no queda ninguno", &telegram.Keyboard{Rows: [][]telegram.Button{{telegram.Off("Ya no queda ninguno")}}}, nil
+	}
+	done := fmt.Sprintf("✅ %d enviados", len(res.New))
+	if len(res.New) == 1 {
+		done = "✅ 1 enviado"
+	}
+	return "", &telegram.Keyboard{Rows: [][]telegram.Button{{telegram.Off(done)}}}, nil
+}
+
+func (b *botState) dropHeld(chat string) (string, *telegram.Keyboard, error) {
+	user, ok := b.people.Get(chat)
+	if !ok {
+		return "", nil, users.ErrUnknown
+	}
+	if !watching.TryLock() {
+		return commands.ErrBusy.Error(), nil, nil
+	}
+	defer watching.Unlock()
+	seen, err := watch.LoadSeen(userDir(b.cfg, chat))
+	if err != nil {
+		return "", nil, err
+	}
+	var searches []watch.Search
+	for _, search := range user.Searches {
+		searches = append(searches, watch.Search{ID: search.ID})
+	}
+	if _, err := watch.DropQueue(seen, searches); err != nil {
+		return "", nil, err
+	}
+	return "", &telegram.Keyboard{Rows: [][]telegram.Button{{telegram.Off("Vale, no te los mando")}}}, nil
 }
 
 func (b *botState) sent(ctx context.Context, chat, id string) (string, *telegram.Keyboard, error) {

@@ -475,3 +475,45 @@ func TestTheListShowsWhatASearchSent(t *testing.T) {
 		t.Fatal("an empty list was offered")
 	}
 }
+
+func TestHeldListingsWaitForAYes(t *testing.T) {
+	for _, answer := range []string{buttonSendHeld, buttonDropHeld} {
+		b := newBot(t)
+		ctx := context.Background()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+		t.Cleanup(srv.Close)
+		b.bot = telegram.New("token", ownerChat)
+		b.bot.APIURL = srv.URL + "/bot"
+		b.cfg.BaseURL = srv.URL
+		_, _ = b.onText(ctx, commands.Request{Chat: telegram.Chat{ID: 100}, Args: "escape xsr 900"})
+		user, _ := b.people.Get(ownerChat)
+		search := user.Searches[0]
+
+		item := spamListing()
+		_ = os.MkdirAll(userDir(b.cfg, ownerChat), 0o755)
+		seen, _ := watch.LoadSeen(userDir(b.cfg, ownerChat))
+		seen.Add(item, nil, search.Name, time.Now())
+		seen.Hold(item, search.ID)
+		if err := seen.Save(); err != nil {
+			t.Fatal(err)
+		}
+
+		_, keys, err := b.onButton(ctx, ownerChat, answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]string{buttonSendHeld: "1 enviado", buttonDropHeld: "no te los mando"}[answer]
+		if !strings.Contains(keys.Rows[0][0].Text, want) {
+			t.Fatalf("%s left %+v", answer, keys.Rows)
+		}
+		seen, _ = watch.LoadSeen(userDir(b.cfg, ownerChat))
+		if queue := seen.Queue(map[string]bool{search.ID: true}); len(queue) != 0 {
+			t.Fatalf("%s kept %d in the queue", answer, len(queue))
+		}
+		if sent := seen.SentBy(search.ID); (answer == buttonSendHeld) != (len(sent) == 1) {
+			t.Fatalf("%s sent %d", answer, len(sent))
+		}
+	}
+}
