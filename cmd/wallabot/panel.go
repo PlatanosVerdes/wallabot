@@ -249,9 +249,9 @@ func (b *botState) searchPanel(chat, id, note string) panel {
 				ago(sent[0].Sent, time.Now()))
 		}
 	}
-	bell := telegram.Button{Text: "🔕 Silenciar", Data: buttonPanel + viewToggle + search.ID, Style: "danger"}
+	bell := telegram.Button{Text: "🔕 Silenciar", Data: buttonPanel + viewToggle + search.ID}
 	if search.Muted {
-		bell = telegram.Button{Text: "🔔 Activar", Data: buttonPanel + viewToggle + search.ID, Style: "success"}
+		bell = telegram.Button{Text: "🔔 Activar", Data: buttonPanel + viewToggle + search.ID}
 	}
 	keys := &telegram.Keyboard{Rows: [][]telegram.Button{
 		{{Text: "🔗 Abrir en Wallapop", URL: wallapop.WebURL(search.Values())}, bell},
@@ -349,7 +349,7 @@ func (b *botState) checkPanel(chat string) panel {
 		keys.Rows = append(keys.Rows, []telegram.Button{nav(searchLabel(search), viewRun+search.ID)})
 	}
 	keys.Rows = append(keys.Rows,
-		[]telegram.Button{{Text: "Todas", Data: buttonPanel + viewRun, Style: "primary"}},
+		[]telegram.Button{nav("🔄 Todas", viewRun)},
 		menuRow())
 	return panel{text: "🔄 <b>Buscar ahora</b>", keys: keys}
 }
@@ -388,7 +388,7 @@ func (b *botState) sellersPanel(chat string, now time.Time) panel {
 		keys.Rows = append(keys.Rows, []telegram.Button{sellerToggle(seller, titles[seller], user.MutedSellers[seller], true, now)})
 	}
 	if len(ids) > 1 {
-		keys.Rows = append(keys.Rows, []telegram.Button{{Text: "🔔 Quitar todos", Data: buttonUnmuteSellers, Style: "primary"}})
+		keys.Rows = append(keys.Rows, []telegram.Button{{Text: "🔔 Quitar todos", Data: buttonUnmuteSellers}})
 	}
 	keys.Rows = append(keys.Rows, menuRow())
 	return panel{text: "🤫 <b>Vendedores silenciados</b>\n<i>Pulsa uno para activarlo o silenciarlo</i>", keys: keys}
