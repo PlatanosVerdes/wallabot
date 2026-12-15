@@ -42,9 +42,14 @@ const (
 	buttonUnmuteSellers = "u:"
 	buttonMenu          = "M:"
 	buttonUnmuteSeller  = "U:"
-	buttonSendHeld      = "q:"
-	buttonDropHeld      = "Q:"
+	// buttonRemuteSeller carries the end the silence had, in Unix seconds; 0 is for good.
+	buttonRemuteSeller = "R:"
+	buttonSendHeld     = "q:"
+	buttonDropHeld     = "Q:"
 )
+
+// sharePrefix starts a /start payload that copies a search; Telegram allows letters, digits, _ and -.
+const sharePrefix = "s_"
 
 // sentShown keeps the list of a search's listings well under Telegram's 4096 characters.
 const sentShown = 15
@@ -124,7 +129,7 @@ func (b *botState) commands(listener *commands.Listener) []commands.Command {
 			Help: "Ver y editar tus búsquedas",
 			Run: func(_ context.Context, req commands.Request) (commands.Reply, error) {
 				user, _ := b.people.Get(req.ChatID())
-				return commands.Reply{Text: searchesText(user, b.lastRound(), time.Now()), Keys: searchKeys(user)}, nil
+				return commands.Reply{Text: searchesText(user, b.lastRound(), time.Now()), Keys: searchKeys(user, b.cfg.BotName)}, nil
 			},
 		},
 		{
@@ -195,11 +200,14 @@ func signature(version string) string {
 const defaultRadiusKm = 30
 
 // start is the only command open to strangers.
-func (b *botState) start(_ context.Context, req commands.Request) (commands.Reply, error) {
+func (b *botState) start(ctx context.Context, req commands.Request) (commands.Reply, error) {
 	chat, name := req.ChatID(), req.Chat.Name()
 	if _, ok := b.people.Get(chat); ok {
 		if err := b.people.Rename(chat, name); err != nil {
 			return commands.Reply{}, err
+		}
+		if shared, ok := strings.CutPrefix(req.Args, sharePrefix); ok {
+			return b.addShared(chat, shared)
 		}
 		return b.menu(chat), nil
 	}
@@ -212,6 +220,13 @@ func (b *botState) start(_ context.Context, req commands.Request) (commands.Repl
 		return commands.Reply{}, err
 	}
 	b.log.Info("a chat joined", "chat", chat, "name", name)
+	if shared, ok := strings.CutPrefix(req.Args, sharePrefix); ok {
+		reply, err := b.addShared(chat, shared)
+		if err == nil && b.bot != nil {
+			_ = b.bot.To(chat).Text(ctx, "👋 ¡Hola! "+intro, nil)
+		}
+		return reply, err
+	}
 	return commands.Reply{
 		Text: "👋 ¡Hola! " + intro + "\n\n" + howToAdd + "\n\n" + signature(buildVersion),
 		Keys: menuKeys(),
@@ -238,6 +253,27 @@ func menuKeys() *telegram.Keyboard {
 		}
 	}
 	return keys
+}
+
+// addShared copies a search somebody shared; only its query travels, never whose it was.
+func (b *botState) addShared(chat, id string) (commands.Reply, error) {
+	search, ok := b.people.FindSearch(id)
+	if !ok {
+		return commands.Say("Esa búsqueda ya no existe: quien te la pasó la ha borrado.\n\n" + howToAdd), nil
+	}
+	added, err := b.people.Add(chat, search.Name, search.Place, search.Values(), b.cfg.MaxSearches, time.Now())
+	if err != nil {
+		return commands.Reply{}, err
+	}
+	b.log.Info("a shared search was added", "chat", chat, "search", added.Name)
+	return saved("✅ Te han compartido una búsqueda", added), nil
+}
+
+// shareURL opens Telegram's share sheet with a link that adds the search to whoever opens it.
+func shareURL(bot string, search users.Search) string {
+	link := "https://t.me/" + bot + "?start=" + sharePrefix + search.ID
+	text := "🔎 " + search.Name + "\nTe aviso de lo nuevo en Wallapop con wallabot: abre el enlace y pulsa Iniciar."
+	return "https://t.me/share/url?" + url.Values{"url": {link}, "text": {text}}.Encode()
 }
 
 func (b *botState) menu(chat string) commands.Reply {
@@ -304,26 +340,122 @@ func (b *botState) sellers(chat string, now time.Time) commands.Reply {
 	}
 	keys := &telegram.Keyboard{}
 	for _, seller := range ids {
-		what := titles[seller]
-		if what == "" {
-			what = "Vendedor " + seller
-		}
-		if runes := []rune(what); len(runes) > 32 {
-			what = string(runes[:31]) + "…"
-		}
-		keys.Rows = append(keys.Rows, []telegram.Button{{
-			Text: "🔔 " + left(user.MutedSellers[seller], now) + ": " + what,
-			Data: buttonUnmuteSeller + seller,
-		}})
+		keys.Rows = append(keys.Rows, []telegram.Button{sellerToggle(seller, titles[seller], user.MutedSellers[seller], true, now)})
 	}
 	if len(ids) > 1 {
 		keys.Rows = append(keys.Rows, []telegram.Button{{Text: "🔔 Quitar todos", Data: buttonUnmuteSellers, Style: "primary"}})
 	}
 	return commands.Reply{
-		Text: fmt.Sprintf("🤫 <b>%s %s</b>\n<i>Pulsa uno para volver a ver sus anuncios</i>",
+		Text: fmt.Sprintf("🤫 <b>%s %s</b>\n<i>Pulsa uno para activarlo o silenciarlo</i>",
 			capitalize(sellers(len(ids))), plural(len(ids), "silenciado", "silenciados")),
 		Keys: keys,
 	}
+}
+
+// sellerToggle is one switch of /vendedores: pressed, it turns into the other state, so a slip is undone in place.
+func sellerToggle(seller, title string, until time.Time, muted bool, now time.Time) telegram.Button {
+	if title == "" {
+		title = "Vendedor " + seller
+	}
+	if runes := []rune(title); len(runes) > 32 {
+		title = string(runes[:31]) + "…"
+	}
+	if muted {
+		return telegram.Button{
+			Text:  "🤫 " + left(until, now) + ": " + title,
+			Data:  buttonUnmuteSeller + seller,
+			Style: "danger",
+		}
+	}
+	end := int64(0)
+	if !until.IsZero() {
+		end = until.Unix()
+	}
+	return telegram.Button{
+		Text:  "🔔 Avisando: " + title,
+		Data:  fmt.Sprintf("%s%s:%d", buttonRemuteSeller, seller, end),
+		Style: "success",
+	}
+}
+
+// withToggle redraws the pressed message with one seller's switch changed.
+func withToggle(press commands.Press, seller string, button telegram.Button) *telegram.Keyboard {
+	keys := &telegram.Keyboard{}
+	if press.Message == nil || press.Message.ReplyMarkup == nil {
+		return &telegram.Keyboard{Rows: [][]telegram.Button{{button}}}
+	}
+	for _, row := range press.Message.ReplyMarkup.Rows {
+		if len(row) == 1 && toggleSeller(row[0].Data) == seller {
+			row = []telegram.Button{button}
+		}
+		keys.Rows = append(keys.Rows, row)
+	}
+	return keys
+}
+
+func toggleSeller(data string) string {
+	switch {
+	case strings.HasPrefix(data, buttonUnmuteSeller):
+		return data[len(buttonUnmuteSeller):]
+	case strings.HasPrefix(data, buttonRemuteSeller):
+		seller, _, _ := strings.Cut(data[len(buttonRemuteSeller):], ":")
+		return seller
+	}
+	return ""
+}
+
+func (b *botState) sellerTitle(chat, seller string) string {
+	seen, err := watch.LoadSeen(userDir(b.cfg, chat))
+	if err != nil {
+		return ""
+	}
+	return seen.LastTitles()[seller]
+}
+
+// allAvisando turns every silenced switch of the pressed list to 🔔, keeping each one's silence to put back.
+func (b *botState) allAvisando(press commands.Press, before users.User) *telegram.Keyboard {
+	now := time.Now()
+	titles := map[string]string{}
+	if seen, err := watch.LoadSeen(userDir(b.cfg, press.Chat)); err == nil {
+		titles = seen.LastTitles()
+	}
+	keys := &telegram.Keyboard{}
+	for _, row := range press.Message.ReplyMarkup.Rows {
+		if len(row) != 1 {
+			continue
+		}
+		seller := toggleSeller(row[0].Data)
+		switch {
+		case seller == "":
+			continue
+		case strings.HasPrefix(row[0].Data, buttonUnmuteSeller):
+			until, ok := before.MutedSellers[seller]
+			if !ok {
+				until = now.Add(24 * time.Hour)
+			}
+			row = []telegram.Button{sellerToggle(seller, titles[seller], until, false, now)}
+		}
+		keys.Rows = append(keys.Rows, row)
+	}
+	return keys
+}
+
+func untilText(until, now time.Time) string {
+	if until.IsZero() {
+		return "para siempre"
+	}
+	until, now = until.Local(), now.Local()
+	y1, m1, d1 := now.Date()
+	y2, m2, d2 := until.Date()
+	today := time.Date(y1, m1, d1, 0, 0, 0, 0, time.Local)
+	day := time.Date(y2, m2, d2, 0, 0, 0, 0, time.Local)
+	switch day.Sub(today).Round(time.Hour) / (24 * time.Hour) {
+	case 0:
+		return "hasta las " + until.Format("15:04")
+	case 1:
+		return "hasta mañana a las " + until.Format("15:04")
+	}
+	return "hasta el " + until.Format("02/01 a las 15:04")
 }
 
 func left(until, now time.Time) string {
@@ -502,12 +634,13 @@ func (b *botState) onPress(ctx context.Context, press commands.Press) (string, *
 		return "", withSeller(press, [][]telegram.Button{{askSeller(arg)}}), nil
 
 	case buttonUnmuteSellers:
+		user, _ := b.people.Get(chat)
 		if err := b.people.UnmuteSellers(chat); err != nil {
 			return "", nil, err
 		}
-		// Pressed in /vendedores the list empties; in /busquedas the searches stay.
+		// Pressed in /vendedores every switch turns to 🔔; in /busquedas the searches stay.
 		if press.Message != nil && press.Message.ReplyMarkup != nil && rowHasAny(press.Message.ReplyMarkup, buttonUnmuteSeller) {
-			return "Vuelvo a avisarte de todos los vendedores", &telegram.Keyboard{}, nil
+			return "🔔 Vuelvo a avisarte de todos los vendedores", b.allAvisando(press, user), nil
 		}
 		return "Vuelvo a avisarte de todos los vendedores", b.keysOf(chat), nil
 
@@ -527,10 +660,38 @@ func (b *botState) onPress(ctx context.Context, press commands.Press) (string, *
 		return "", nil, nil
 
 	case buttonUnmuteSeller:
+		now := time.Now()
+		user, _ := b.people.Get(chat)
+		until, muted := user.MutedSellers[arg]
+		if !muted || !user.SellerMuted(arg, now) {
+			until = now.Add(24 * time.Hour)
+		}
 		if err := b.people.UnmuteSeller(chat, arg); err != nil {
 			return "", nil, err
 		}
-		return "Vuelvo a avisarte de ese vendedor", b.sellers(chat, time.Now()).Keys, nil
+		b.log.Info("seller unmuted", "chat", chat, "seller", arg)
+		return "🔔 Vuelvo a avisarte de este vendedor", withToggle(press, arg, sellerToggle(arg, b.sellerTitle(chat, arg), until, false, now)), nil
+
+	case buttonRemuteSeller:
+		seller, at, _ := strings.Cut(arg, ":")
+		end, err := strconv.ParseInt(at, 10, 64)
+		if seller == "" || err != nil {
+			return "", nil, nil
+		}
+		now := time.Now()
+		until := time.Time{}
+		if end > 0 {
+			until = time.Unix(end, 0)
+			// A silence that ran out meanwhile comes back for a day, the shortest choice.
+			if !until.After(now) {
+				until = now.Add(24 * time.Hour)
+			}
+		}
+		if err := b.people.MuteSeller(chat, seller, until, now); err != nil {
+			return "", nil, err
+		}
+		b.log.Info("seller muted", "chat", chat, "seller", seller, "until", until)
+		return "🤫 Silenciado " + untilText(until, now), withToggle(press, seller, sellerToggle(seller, b.sellerTitle(chat, seller), until, true, now)), nil
 
 	case buttonSendHeld:
 		return b.sendHeld(ctx, chat)
@@ -631,7 +792,7 @@ func (b *botState) onPress(ctx context.Context, press commands.Press) (string, *
 
 func (b *botState) keysOf(chat string) *telegram.Keyboard {
 	user, _ := b.people.Get(chat)
-	if keys := searchKeys(user); keys != nil {
+	if keys := searchKeys(user, b.cfg.BotName); keys != nil {
 		return keys
 	}
 	return &telegram.Keyboard{}
@@ -934,7 +1095,21 @@ func sentText(search users.Search, sent []watch.Record, now time.Time) (string, 
 	return t.String(), true
 }
 
-func searchKeys(user users.User) *telegram.Keyboard {
+// actionRow is icons only: five words do not fit a phone's width.
+func actionRow(search users.Search, bell, style, bot string) []telegram.Button {
+	row := []telegram.Button{
+		{Text: bell, Data: buttonToggle + search.ID, Style: style},
+		{Text: "📋", Data: buttonSent + search.ID},
+	}
+	if bot != "" {
+		row = append(row, telegram.Button{Text: "📤", URL: shareURL(bot, search)})
+	}
+	return append(row,
+		telegram.Button{Text: "✏️", Data: buttonRename + search.ID},
+		telegram.Button{Text: "🗑", Data: buttonAskDelete + search.ID})
+}
+
+func searchKeys(user users.User, bot string) *telegram.Keyboard {
 	keys := &telegram.Keyboard{}
 	for _, search := range user.Searches {
 		name, bell, style := "🔎 "+search.Name, "🔔", "success"
@@ -943,12 +1118,7 @@ func searchKeys(user users.User) *telegram.Keyboard {
 		}
 		keys.Rows = append(keys.Rows,
 			[]telegram.Button{{Text: name, URL: wallapop.WebURL(search.Values())}},
-			[]telegram.Button{
-				{Text: bell, Data: buttonToggle + search.ID, Style: style},
-				{Text: "📋 Últimos", Data: buttonSent + search.ID},
-				{Text: "✏️", Data: buttonRename + search.ID},
-				{Text: "🗑", Data: buttonAskDelete + search.ID},
-			})
+			actionRow(search, bell, style, bot))
 	}
 	if muted := user.MutedSellerCount(time.Now()); muted > 0 {
 		keys.Rows = append(keys.Rows, []telegram.Button{
@@ -982,7 +1152,7 @@ func searchesText(user users.User, last watch.Result, now time.Time) string {
 	if muted > 0 {
 		fmt.Fprintf(&t, " - %d silenciadas", muted)
 	}
-	t.WriteString("\n<i>Toca el nombre para abrirla en Wallapop</i>\n<i>🔔 silenciar - ✏️ renombrar - 🗑 eliminar</i>")
+	t.WriteString("\n<i>Toca el nombre para abrirla en Wallapop</i>\n<i>🔔 silenciar - 📋 últimos anuncios - 📤 compartir - ✏️ renombrar - 🗑 eliminar</i>")
 	if muted := user.MutedSellerCount(now); muted > 0 {
 		fmt.Fprintf(&t, "\n🤫 %s %s", sellers(muted), plural(muted, "silenciado", "silenciados"))
 	}

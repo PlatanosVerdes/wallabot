@@ -21,13 +21,15 @@ A listing shared from the app (`wallapop.com/item/...`) becomes a search for thi
 
 For filters the text cannot say (category, condition, brand and model), make the search on es.wallapop.com in a phone browser (typed in the address bar, so it does not jump to the app) and paste its address. Whatever is written next to it is the name, e.g. `coches top https://es.wallapop.com/search?...`
 
+📤 opens Telegram's share sheet with a link to the bot. Whoever opens it and presses Iniciar gets a copy of the search (its filters and name, nothing else of yours) and joins the bot if they were not in it.
+
 | Command | What it does |
 | :--- | :--- |
 | `/menu` | How many searches and sellers are active or silenced, and a button for each command below; `/start` shows it too |
 | `/nueva <search>` | Same as writing it, or pasting the address |
-| `/busquedas` | Your searches: 🔔 silence, 📋 the listings it sent you, ✏️ rename, 🗑 delete, and when the last round ended; also undoes silenced sellers |
+| `/busquedas` | Your searches, each name opening it on Wallapop: 🔔 silence, 📋 the listings it sent you, 📤 share, ✏️ rename, 🗑 delete, and when the last round ended |
 | `/ahora` | Check one search, or all, right now |
-| `/vendedores` | The silenced sellers, named by their last listing, with the time left; press one to hear from it again |
+| `/vendedores` | The silenced sellers, named by their last listing, with the time left; each is a switch between 🤫 silenced and 🔔 avisando, and pressing it again puts back the silence it had |
 | `/baja` | Leave and delete your searches |
 | `/ayuda` | Help |
 
