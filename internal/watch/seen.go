@@ -41,6 +41,11 @@ type Record struct {
 	// A copy is never announced, not even its price drops.
 	CopyOf    string    `json:"copy_of,omitempty"`
 	FirstSeen time.Time `json:"first_seen"`
+	// Sent is set once the listing reached the chat; the rest were seen in silence.
+	Sent     time.Time `json:"sent,omitempty"`
+	SearchID string    `json:"search_id,omitempty"`
+	URL      string    `json:"url,omitempty"`
+	Photos   []string  `json:"photos,omitempty"`
 }
 
 type Seen struct {
@@ -176,6 +181,35 @@ func (s *Seen) add(item wallapop.SearchItem, hashes []uint64, search, copyOf str
 		FirstSeen: at,
 	})
 	s.index[item.ID] = len(s.Records) - 1
+}
+
+func (s *Seen) MarkSent(item wallapop.SearchItem, searchID string, at time.Time) {
+	i, ok := s.index[item.ID]
+	if !ok {
+		return
+	}
+	rec := &s.Records[i]
+	rec.Sent, rec.SearchID, rec.URL, rec.Photos = at, searchID, item.URL(), item.Photos()
+}
+
+func (s *Seen) Find(id string) (Record, bool) {
+	i, ok := s.index[id]
+	if !ok {
+		return Record{}, false
+	}
+	return s.Records[i], true
+}
+
+// SentBy answers newest first.
+func (s *Seen) SentBy(searchID string) []Record {
+	var sent []Record
+	for _, rec := range s.Records {
+		if rec.SearchID == searchID && !rec.Sent.IsZero() {
+			sent = append(sent, rec)
+		}
+	}
+	sort.SliceStable(sent, func(i, j int) bool { return sent[i].Sent.After(sent[j].Sent) })
+	return sent
 }
 
 // The stored price is refreshed either way, so the same drop is never announced twice.

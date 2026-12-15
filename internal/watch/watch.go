@@ -31,6 +31,8 @@ type Options struct {
 	// Drop is a fraction of the lowest price; zero turns price drops off.
 	Drop   float64
 	DryRun bool
+	// MutedSeller drops a seller's listings in silence; nil mutes nobody.
+	MutedSeller func(userID string) bool
 }
 
 type Search struct {
@@ -73,13 +75,15 @@ type Result struct {
 	Silenced int  `json:"silenced,omitempty"`
 	Scanned  int  `json:"scanned"`
 	// Seeded is recorded without a message: a first pass, or too old to be news.
-	Seeded     int       `json:"seeded"`
-	Duplicates int       `json:"duplicates"`
-	Cheaper    []Hit     `json:"cheaper,omitempty"`
-	Held       int       `json:"held,omitempty"`
-	New        []Hit     `json:"new,omitempty"`
-	Failures   []Failure `json:"failures,omitempty"`
-	Error      string    `json:"error,omitempty"`
+	Seeded     int `json:"seeded"`
+	Duplicates int `json:"duplicates"`
+	// FromMutedSellers were dropped because the chat silenced who posted them.
+	FromMutedSellers int       `json:"from_muted_sellers,omitempty"`
+	Cheaper          []Hit     `json:"cheaper,omitempty"`
+	Held             int       `json:"held,omitempty"`
+	New              []Hit     `json:"new,omitempty"`
+	Failures         []Failure `json:"failures,omitempty"`
+	Error            string    `json:"error,omitempty"`
 }
 
 func (r *Result) Merge(o Result) {
@@ -89,6 +93,7 @@ func (r *Result) Merge(o Result) {
 	r.Scanned += o.Scanned
 	r.Seeded += o.Seeded
 	r.Duplicates += o.Duplicates
+	r.FromMutedSellers += o.FromMutedSellers
 	r.Held += o.Held
 	r.Cheaper = append(r.Cheaper, o.Cheaper...)
 	r.New = append(r.New, o.New...)
@@ -119,6 +124,9 @@ func (r Result) Summary() string {
 	}
 	if r.Duplicates > 0 {
 		msg += fmt.Sprintf(", %d repetidos descartados", r.Duplicates)
+	}
+	if r.FromMutedSellers > 0 {
+		msg += fmt.Sprintf(", %d de vendedores silenciados", r.FromMutedSellers)
 	}
 	if r.Seeded > 0 {
 		msg += fmt.Sprintf(", %d apuntados sin avisar", r.Seeded)
@@ -163,6 +171,14 @@ func Run(ctx context.Context, client Searcher, seen *Seen, searches []Search, no
 		sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt < items[j].CreatedAt })
 
 		for _, item := range items {
+			if opt.MutedSeller != nil && item.UserID != "" && opt.MutedSeller(item.UserID) {
+				if !seen.Known(item.ID) {
+					log.Info("muted seller", "title", item.Title, "seller", item.UserID, "search", search.Name)
+					res.FromMutedSellers++
+					seen.Add(item, nil, search.Name, now)
+				}
+				continue
+			}
 			if seen.Known(item.ID) {
 				before, worth := seen.Cheaper(item, opt.Drop)
 				if opt.Drop <= 0 || !worth {
@@ -183,7 +199,9 @@ func Run(ctx context.Context, client Searcher, seen *Seen, searches []Search, no
 				if err := notify.Cheaper(ctx, search, item, before); err != nil {
 					log.Error("could not send the drop", "title", item.Title, "err", err)
 					res.Failures = append(res.Failures, Failure{Search: search.Name, Error: err.Error()})
+					continue
 				}
+				seen.MarkSent(item, search.ID, now)
 				continue
 			}
 
@@ -224,7 +242,9 @@ func Run(ctx context.Context, client Searcher, seen *Seen, searches []Search, no
 				if err := notify.Listing(ctx, search, item); err != nil {
 					log.Error("could not send the message", "title", item.Title, "err", err)
 					res.Failures = append(res.Failures, Failure{Search: search.Name, Error: err.Error()})
+					continue
 				}
+				seen.MarkSent(item, search.ID, now)
 			}
 		}
 		seen.MarkWatched(search.ID, now)

@@ -157,6 +157,10 @@ type Message struct {
 	Text      string    `json:"text"`
 	Chat      Chat      `json:"chat"`
 	Location  *Location `json:"location"`
+	Caption   string    `json:"caption"`
+	// CaptionEntities are kept raw: an edit sends them back so the caption keeps its bold.
+	CaptionEntities json.RawMessage `json:"caption_entities"`
+	ReplyMarkup     *Keyboard       `json:"reply_markup"`
 }
 
 type Location struct {
@@ -313,6 +317,30 @@ func (b *Bot) EditKeys(ctx context.Context, messageID int64, keys *Keyboard) err
 		form.Set("reply_markup", `{"inline_keyboard":[]}`)
 	}
 	return b.call(ctx, "editMessageReplyMarkup", form)
+}
+
+// EditPhoto swaps the picture of a sent photo; the caption goes again or Telegram drops it.
+func (b *Bot) EditPhoto(ctx context.Context, messageID int64, photo, caption string, entities json.RawMessage, keys *Keyboard) error {
+	if !b.Enabled() || messageID == 0 {
+		return nil
+	}
+	media := map[string]any{"type": "photo", "media": photo, "caption": caption}
+	if len(entities) > 0 {
+		media["caption_entities"] = entities
+	}
+	encoded, err := json.Marshal(media)
+	if err != nil {
+		return err
+	}
+	form := url.Values{
+		"chat_id":    {b.Chat},
+		"message_id": {strconv.FormatInt(messageID, 10)},
+		"media":      {string(encoded)},
+	}
+	if err := withKeys(form, keys); err != nil {
+		return err
+	}
+	return b.call(ctx, "editMessageMedia", form)
 }
 
 const noticeLimit = 200

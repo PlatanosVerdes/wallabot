@@ -24,11 +24,11 @@ For filters the text cannot say (category, condition, brand and model), make the
 | Command | What it does |
 | :--- | :--- |
 | `/nueva <search>` | Same as writing it, or pasting the address |
-| `/busquedas` | Your searches: 🔔 silence, ✏️ rename, 🗑 delete, and when the last round ended |
+| `/busquedas` | Your searches: 🔔 silence, 📋 the listings it sent you, ✏️ rename, 🗑 delete, and when the last round ended; also undoes silenced sellers |
 | `/ahora` | Check one search, or all, right now |
 | `/baja` | Leave and delete your searches |
 | `/ayuda` | Help |
 
-Each listing arrives with its photo, price, town, the details Wallapop shows for it (year and km for a motorbike, condition, colour and material for furniture, whether it ships), and two buttons: open it, or silence that search. Details already in the title are left out, and a listing whose details cannot be read is sent without them.
+Each listing arrives with its photo, price, town, the details Wallapop shows for it (year and km for a motorbike, condition, colour and material for furniture, whether it ships), and its buttons: open it, silence that search, ◀️ ▶️ through its photos when it has more than one, and 🙅 silence the seller for a day, a week, a month or for good. A silenced seller's listings are dropped from every search of that chat. Details already in the title are left out, and a listing whose details cannot be read is sent without them.
 
 Each chat only sees its own searches. Up to `WALLA_MAX_USERS` chats, `WALLA_MAX_SEARCHES` searches each.

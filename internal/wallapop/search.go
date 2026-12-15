@@ -66,13 +66,23 @@ func (i SearchItem) URL() string {
 }
 
 func (i SearchItem) Photo() string {
-	if len(i.Images) == 0 {
-		return ""
+	if photos := i.Photos(); len(photos) > 0 {
+		return photos[0]
 	}
-	if url := i.Images[0].URLs.Big; url != "" {
-		return url
+	return ""
+}
+
+func (i SearchItem) Photos() []string {
+	var photos []string
+	for _, img := range i.Images {
+		switch {
+		case img.URLs.Big != "":
+			photos = append(photos, img.URLs.Big)
+		case img.URLs.Medium != "":
+			photos = append(photos, img.URLs.Medium)
+		}
 	}
-	return i.Images[0].URLs.Medium
+	return photos
 }
 
 // Where tells two copies of the same vehicle apart.

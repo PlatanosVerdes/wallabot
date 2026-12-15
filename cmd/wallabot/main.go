@@ -171,7 +171,7 @@ func cmdServe(cfg config.Config, log *slog.Logger, args []string) error {
 			Bot:      bot,
 			Allowed:  people.IsActive,
 			OnText:   b.onText,
-			OnButton: b.onButton,
+			OnButton: b.onPress,
 			Log:      log,
 		}
 		if cfg.StatsAddr != "" {
@@ -425,7 +425,9 @@ func runWatch(ctx context.Context, cfg config.Config, people *users.Store, log *
 		case bot.Enabled():
 			notify = &messenger{bot: bot.To(user.Chat)}
 		}
-		res := watch.Run(ctx, catalogue, seen, searches, notify, opt, log)
+		userOpt := opt
+		userOpt.MutedSeller = func(seller string) bool { return user.SellerMuted(seller, time.Now()) }
+		res := watch.Run(ctx, catalogue, seen, searches, notify, userOpt, log)
 		res.Silenced = silenced
 		for i := range res.New {
 			res.New[i].Chat = user.Chat
