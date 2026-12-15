@@ -419,3 +419,52 @@ func TestADeeperReadIsNotAnsweredByAShallowOne(t *testing.T) {
 		t.Fatalf("the shallow read after a deep one went out again: shared=%d", catalogue.Shared)
 	}
 }
+
+func TestAMutedSellerIsDroppedAndCountedOnce(t *testing.T) {
+	searches := []Search{newSearch("s1", "escape")}
+	fake := &fakeWallapop{}
+	client, opt := newWatcher(t, fake)
+	fake.items = []wallapop.SearchItem{newItem("seed", "Casco", 50, time.Minute, fake.photo("seed"))}
+
+	seen, _ := LoadSeen(t.TempDir())
+	notify := &recorder{}
+	Run(context.Background(), client, seen, searches, notify, opt, quiet())
+
+	spam := newItem("spam", "Escape Akrapovic MT-07", 269, time.Minute, fake.photo("spam"))
+	fine := newItem("fine", "Escape Arrow XSR 900", 400, time.Minute, fake.photo("fine"))
+	fake.items = append(fake.items, spam, fine)
+	opt.MutedSeller = func(seller string) bool { return seller == spam.UserID }
+
+	res := Run(context.Background(), client, seen, searches, notify, opt, quiet())
+	if len(notify.listings) != 1 || !strings.HasSuffix(notify.listings[0], fine.Title) {
+		t.Fatalf("announced %v", notify.listings)
+	}
+	if res.FromMutedSellers != 1 {
+		t.Fatalf("from muted sellers = %d, expected 1", res.FromMutedSellers)
+	}
+	if res = Run(context.Background(), client, seen, searches, notify, opt, quiet()); res.FromMutedSellers != 0 {
+		t.Fatalf("the same listing was counted again: %d", res.FromMutedSellers)
+	}
+}
+
+func TestWhatWasSentIsKeptPerSearch(t *testing.T) {
+	searches := []Search{newSearch("s1", "kallax"), newSearch("s2", "sofa")}
+	fake := &fakeWallapop{}
+	client, opt := newWatcher(t, fake)
+	seen, _ := LoadSeen(t.TempDir())
+	Run(context.Background(), client, seen, searches, &recorder{}, opt, quiet())
+
+	item := newItem("k1", "Kallax blanca", 40, time.Minute, fake.photo("k1"))
+	item.Images = append(item.Images, wallapop.Image{})
+	item.Images[0].URLs.Big, item.Images[1].URLs.Big = "first.jpg", "second.jpg"
+	fake.items = []wallapop.SearchItem{item}
+	Run(context.Background(), client, seen, searches[:1], &recorder{}, opt, quiet())
+
+	sent := seen.SentBy("s1")
+	if len(sent) != 1 || sent[0].URL != item.URL() || len(sent[0].Photos) != 2 || sent[0].Photos[1] != "second.jpg" {
+		t.Fatalf("kept %+v", sent)
+	}
+	if other := seen.SentBy("s2"); len(other) != 0 {
+		t.Fatalf("another search got %+v", other)
+	}
+}

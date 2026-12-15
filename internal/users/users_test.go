@@ -107,3 +107,32 @@ func TestAnotherWriterIsNotLost(t *testing.T) {
 		t.Fatalf("a write from the service lost the terminal's: %+v", user.Searches)
 	}
 }
+
+func TestASellerSilenceEnds(t *testing.T) {
+	store, _ := Load(t.TempDir())
+	now := time.Now()
+	_, _ = store.Request("42", "Ana", true, now)
+
+	_ = store.MuteSeller("42", "day", now.Add(24*time.Hour), now)
+	_ = store.MuteSeller("42", "ever", time.Time{}, now)
+	user, _ := store.Get("42")
+	if !user.SellerMuted("day", now) || !user.SellerMuted("ever", now) || user.SellerMuted("other", now) {
+		t.Fatalf("muted %v", user.MutedSellers)
+	}
+
+	later := now.Add(48 * time.Hour)
+	if user.SellerMuted("day", later) || !user.SellerMuted("ever", later) || user.MutedSellerCount(later) != 1 {
+		t.Fatalf("after two days muted %v", user.MutedSellers)
+	}
+
+	// The next silence clears the ones that ran out.
+	_ = store.MuteSeller("42", "new", time.Time{}, later)
+	if user, _ = store.Get("42"); len(user.MutedSellers) != 2 {
+		t.Fatalf("an ended silence was kept: %v", user.MutedSellers)
+	}
+
+	_ = store.UnmuteSellers("42")
+	if user, _ = store.Get("42"); user.MutedSellerCount(later) != 0 {
+		t.Fatalf("still muted %v", user.MutedSellers)
+	}
+}

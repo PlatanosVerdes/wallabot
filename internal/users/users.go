@@ -28,6 +28,23 @@ type User struct {
 	Active   bool      `json:"active"`
 	Since    time.Time `json:"since"`
 	Searches []Search  `json:"searches,omitempty"`
+	// MutedSellers maps a Wallapop user id to when the silence ends; zero is for good.
+	MutedSellers map[string]time.Time `json:"muted_sellers,omitempty"`
+}
+
+func (u User) SellerMuted(seller string, now time.Time) bool {
+	until, ok := u.MutedSellers[seller]
+	return ok && (until.IsZero() || now.Before(until))
+}
+
+func (u User) MutedSellerCount(now time.Time) int {
+	count := 0
+	for seller := range u.MutedSellers {
+		if u.SellerMuted(seller, now) {
+			count++
+		}
+	}
+	return count
 }
 
 type Search struct {
@@ -300,6 +317,43 @@ func (s *Store) SetMuted(chat, id string, muted bool) (Search, error) {
 	return Search{}, ErrNoSuchSearch
 }
 
+// MuteSeller with a zero until is for good. Expired silences are dropped on the way.
+func (s *Store) MuteSeller(chat, seller string, until, now time.Time) error {
+	if err := s.lock(); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	defer s.mu.Unlock()
+	user, ok := s.users[chat]
+	if !ok {
+		return ErrUnknown
+	}
+	for id := range user.MutedSellers {
+		if !user.SellerMuted(id, now) {
+			delete(user.MutedSellers, id)
+		}
+	}
+	if user.MutedSellers == nil {
+		user.MutedSellers = map[string]time.Time{}
+	}
+	user.MutedSellers[seller] = until
+	return s.save()
+}
+
+func (s *Store) UnmuteSellers(chat string) error {
+	if err := s.lock(); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	defer s.mu.Unlock()
+	user, ok := s.users[chat]
+	if !ok {
+		return ErrUnknown
+	}
+	user.MutedSellers = nil
+	return s.save()
+}
+
 func (s *Store) save() error {
 	list := make([]*User, 0, len(s.users))
 	for _, user := range s.users {
@@ -326,6 +380,12 @@ func (s *Store) save() error {
 func clone(user *User) User {
 	out := *user
 	out.Searches = append([]Search(nil), user.Searches...)
+	if user.MutedSellers != nil {
+		out.MutedSellers = make(map[string]time.Time, len(user.MutedSellers))
+		for seller, until := range user.MutedSellers {
+			out.MutedSellers[seller] = until
+		}
+	}
 	return out
 }
 

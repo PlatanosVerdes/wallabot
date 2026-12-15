@@ -40,6 +40,13 @@ type Reply struct {
 
 func Say(text string) Reply { return Reply{Text: text} }
 
+// Press carries the pressed message, so a button can change the buttons around it.
+type Press struct {
+	Chat    string
+	Data    string
+	Message *telegram.Message
+}
+
 type Listener struct {
 	Bot *telegram.Bot
 	// Allowed is the gate: a public bot hears from anybody.
@@ -47,7 +54,7 @@ type Listener struct {
 	Commands []Command
 	OnText   func(ctx context.Context, req Request) (Reply, error)
 	// OnButton's notice is the banner on the phone; returned keys redraw the pressed ones.
-	OnButton func(ctx context.Context, chat, data string) (notice string, keys *telegram.Keyboard, err error)
+	OnButton func(ctx context.Context, press Press) (notice string, keys *telegram.Keyboard, err error)
 	Log      *slog.Logger
 	Backoff  time.Duration
 	// StaleAfter drops older messages: after a restart the queue may hold hours-old ones.
@@ -203,7 +210,7 @@ func (l *Listener) press(ctx context.Context, query telegram.CallbackQuery) {
 
 	chat := strconv.FormatInt(query.Message.Chat.ID, 10)
 	l.Log.Info("button", "data", query.Data, "chat", chat)
-	notice, keys, err := l.OnButton(ctx, chat, query.Data)
+	notice, keys, err := l.OnButton(ctx, Press{Chat: chat, Data: query.Data, Message: query.Message})
 	if err != nil {
 		notice = "no ha podido ser: " + err.Error()
 	}

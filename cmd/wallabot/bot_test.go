@@ -3,10 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -351,5 +354,123 @@ func TestTheSignatureLinksTheBotTheRepoAndTheAuthor(t *testing.T) {
 	want := `<a href="https://t.me/WuallaBot">wallabot</a> <a href="https://github.com/PlatanosVerdes/wallabot">v2026.10.18.1</a> · hecho por <a href="https://github.com/PlatanosVerdes">@PlatanosVerdes</a>`
 	if got := signature("v2026.10.18.1"); got != want {
 		t.Errorf("got %s", got)
+	}
+}
+
+func pressOn(keys *telegram.Keyboard, data string) commands.Press {
+	return commands.Press{Chat: ownerChat, Data: data, Message: &telegram.Message{MessageID: 7, ReplyMarkup: keys}}
+}
+
+func spamListing() wallapop.SearchItem {
+	item := wallapop.SearchItem{ID: "e65q452qgp6o", UserID: "xzo8d9lo5769", Title: "Escape Mivv", WebSlug: "escape-mivv-1"}
+	item.Images = make([]wallapop.Image, 3)
+	for i := range item.Images {
+		item.Images[i].URLs.Big = fmt.Sprintf("https://cdn/%d.jpg", i)
+	}
+	return item
+}
+
+func TestASellerIsSilencedForAWhile(t *testing.T) {
+	b := newBot(t)
+	ctx := context.Background()
+	item := spamListing()
+	keys := listingKeys(watch.Search{ID: "s1", Name: "escape xsr 900"}, item)
+
+	_, asked, _ := b.onPress(ctx, pressOn(keys, buttonAskSeller+item.UserID))
+	if asked.Rows[0][0].URL != item.URL() || !rowHas(asked.Rows[1], buttonPhoto) {
+		t.Fatalf("the choice lost the other buttons: %+v", asked.Rows)
+	}
+	if !rowHas(asked.Rows[len(asked.Rows)-2], buttonMuteSeller) {
+		t.Fatalf("no durations offered: %+v", asked.Rows)
+	}
+
+	_, back, _ := b.onPress(ctx, pressOn(asked, buttonKeepSeller+item.UserID))
+	if len(back.Rows) != len(keys.Rows) || !rowHas(back.Rows[len(back.Rows)-1], buttonAskSeller) {
+		t.Fatalf("cancel did not bring the button back: %+v", back.Rows)
+	}
+	if user, _ := b.people.Get(ownerChat); user.MutedSellerCount(time.Now()) != 0 {
+		t.Fatal("cancel muted the seller")
+	}
+
+	_, done, _ := b.onPress(ctx, pressOn(asked, buttonMuteSeller+"w"+item.UserID))
+	last := done.Rows[len(done.Rows)-1]
+	if len(done.Rows) != len(keys.Rows) || !strings.Contains(last[0].Text, "1 semana") {
+		t.Fatalf("the silence was not shown: %+v", done.Rows)
+	}
+	user, _ := b.people.Get(ownerChat)
+	if !user.SellerMuted(item.UserID, time.Now().Add(6*24*time.Hour)) || user.SellerMuted(item.UserID, time.Now().Add(8*24*time.Hour)) {
+		t.Fatalf("muted %v", user.MutedSellers)
+	}
+
+	// Turning a photo afterwards keeps the label.
+	if kept := withRow(pressOn(done, ""), photoRow, [][]telegram.Button{photoButtons(item.ID, 1, 3)}); !sellerRow(kept.Rows[len(kept.Rows)-1]) {
+		t.Fatalf("the label went: %+v", kept.Rows)
+	}
+
+	if keys := searchKeys(user); !strings.Contains(keys.Rows[len(keys.Rows)-1][0].Text, "1 vendedor") {
+		t.Fatalf("/busquedas does not offer to undo it: %+v", keys.Rows)
+	}
+	_, _, _ = b.onPress(ctx, commands.Press{Chat: ownerChat, Data: buttonUnmuteSellers})
+	if user, _ := b.people.Get(ownerChat); user.MutedSellerCount(time.Now()) != 0 {
+		t.Fatalf("still muted %v", user.MutedSellers)
+	}
+}
+
+func TestTheArrowsTurnThePhoto(t *testing.T) {
+	b := newBot(t)
+	var got url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		if strings.HasSuffix(r.URL.Path, "/editMessageMedia") {
+			got = r.PostForm
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(srv.Close)
+	b.bot = telegram.New("token", ownerChat)
+	b.bot.APIURL = srv.URL + "/bot"
+
+	item := spamListing()
+	seen, _ := watch.LoadSeen(userDir(b.cfg, ownerChat))
+	seen.Add(item, nil, "escape", time.Now())
+	seen.MarkSent(item, "s1", time.Now())
+	_ = os.MkdirAll(userDir(b.cfg, ownerChat), 0o755)
+	if err := seen.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	keys := listingKeys(watch.Search{ID: "s1", Name: "escape"}, item)
+	press := pressOn(keys, keys.Rows[1][0].Data)
+	press.Message.Caption = "🆕 Escape Mivv"
+	if _, _, err := b.onPress(context.Background(), press); err != nil {
+		t.Fatal(err)
+	}
+	var media struct{ Media, Caption string }
+	_ = json.Unmarshal([]byte(got.Get("media")), &media)
+	if media.Media != "https://cdn/2.jpg" || media.Caption != "🆕 Escape Mivv" {
+		t.Fatalf("◀️ from the first photo sent %+v", media)
+	}
+	if !strings.Contains(got.Get("reply_markup"), "3/3") || !strings.Contains(got.Get("reply_markup"), "Silenciar vendedor") {
+		t.Fatalf("the buttons became %s", got.Get("reply_markup"))
+	}
+}
+
+func TestTheListShowsWhatASearchSent(t *testing.T) {
+	now := time.Now()
+	search := users.Search{ID: "s1", Name: "escape <xsr>"}
+	var sent []watch.Record
+	for i := range sentShown + 2 {
+		sent = append(sent, watch.Record{Title: fmt.Sprintf("Escape %d", i), Price: 269, City: "Sabadell",
+			URL: "https://es.wallapop.com/item/x", Sent: now.Add(-time.Duration(i) * time.Hour)})
+	}
+	text, any := sentText(search, sent, now)
+	if !any || !strings.Contains(text, "escape &lt;xsr&gt;") || !strings.Contains(text, "15 de 17") {
+		t.Fatalf("the list was %q", text)
+	}
+	if !strings.Contains(text, `<a href="https://es.wallapop.com/item/x">Escape 0</a>`) || strings.Contains(text, "Escape 16") {
+		t.Fatalf("the list was %q", text)
+	}
+	if _, any := sentText(search, nil, now); any {
+		t.Fatal("an empty list was offered")
 	}
 }
