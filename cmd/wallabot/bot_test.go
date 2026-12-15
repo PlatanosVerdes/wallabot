@@ -517,3 +517,67 @@ func TestHeldListingsWaitForAYes(t *testing.T) {
 		}
 	}
 }
+
+func TestTheMenuCountsAndRunsTheCommands(t *testing.T) {
+	b := newBot(t)
+	ctx := context.Background()
+	var sent []url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		sent = append(sent, r.PostForm)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(srv.Close)
+	b.bot = telegram.New("token", ownerChat)
+	b.bot.APIURL = srv.URL + "/bot"
+
+	_, _ = b.onText(ctx, commands.Request{Chat: telegram.Chat{ID: 100}, Args: "bici 100-300"})
+	_, _ = b.onText(ctx, commands.Request{Chat: telegram.Chat{ID: 100}, Args: "kallax"})
+	user, _ := b.people.Get(ownerChat)
+	_, _ = b.people.SetMuted(ownerChat, user.Searches[1].ID, true)
+	_ = b.people.MuteSeller(ownerChat, "xzo8d9lo5769", time.Now().Add(24*time.Hour), time.Now())
+
+	menu := b.menu(ownerChat)
+	for _, want := range []string{"1 búsqueda activa", "🔕 1 silenciada", "🤫 1 vendedor silenciado"} {
+		if !strings.Contains(menu.Text, want) {
+			t.Fatalf("the menu says %q, missing %q", menu.Text, want)
+		}
+	}
+	if strings.Contains(menu.Text, "·") || len(menu.Keys.Rows) != 3 {
+		t.Fatalf("the menu is %q with %+v", menu.Text, menu.Keys.Rows)
+	}
+
+	if _, _, err := b.onButton(ctx, ownerChat, buttonMenu+"busquedas"); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 1 || !strings.Contains(sent[0].Get("text"), "Tus búsquedas") {
+		t.Fatalf("📋 sent %v", sent)
+	}
+}
+
+func TestSilencedSellersAreListedByWhatTheySell(t *testing.T) {
+	b := newBot(t)
+	now := time.Now()
+	if reply := b.sellers(ownerChat, now); !strings.Contains(reply.Text, "No tienes") {
+		t.Fatalf("with none it said %q", reply.Text)
+	}
+
+	item := spamListing()
+	_ = os.MkdirAll(userDir(b.cfg, ownerChat), 0o755)
+	seen, _ := watch.LoadSeen(userDir(b.cfg, ownerChat))
+	seen.Add(item, nil, "escape", now)
+	_ = seen.Save()
+	_ = b.people.MuteSeller(ownerChat, item.UserID, now.Add(30*time.Hour), now)
+	_ = b.people.MuteSeller(ownerChat, "other", time.Time{}, now)
+
+	reply := b.sellers(ownerChat, now)
+	if len(reply.Keys.Rows) != 3 || !strings.Contains(reply.Keys.Rows[1][0].Text, "Escape Mivv - 30 h") ||
+		!strings.Contains(reply.Keys.Rows[0][0].Text, "Vendedor other - siempre") {
+		t.Fatalf("the list is %+v", reply.Keys.Rows)
+	}
+
+	_, keys, _ := b.onButton(context.Background(), ownerChat, buttonUnmuteSeller+item.UserID)
+	if len(keys.Rows) != 1 || !strings.Contains(keys.Rows[0][0].Text, "other") {
+		t.Fatalf("after one unmute %+v", keys.Rows)
+	}
+}

@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +40,8 @@ const (
 	buttonMuteSeller    = "S:"
 	buttonKeepSeller    = "c:"
 	buttonUnmuteSellers = "u:"
+	buttonMenu          = "M:"
+	buttonUnmuteSeller  = "U:"
 	buttonSendHeld      = "q:"
 	buttonDropHeld      = "Q:"
 )
@@ -93,6 +97,13 @@ func (b *botState) pendingRename(chat string) (string, bool) {
 func (b *botState) commands(listener *commands.Listener) []commands.Command {
 	return []commands.Command{
 		{
+			Name: "menu",
+			Help: "Menú",
+			Run: func(_ context.Context, req commands.Request) (commands.Reply, error) {
+				return b.menu(req.ChatID()), nil
+			},
+		},
+		{
 			Name: "start",
 			Help: "Empezar",
 			Open: true,
@@ -129,6 +140,13 @@ func (b *botState) commands(listener *commands.Listener) []commands.Command {
 					return commands.Say(text), err
 				}
 				return commands.Reply{Text: "🔎 ¿Qué busco?", Keys: checkKeys(user)}, nil
+			},
+		},
+		{
+			Name: "vendedores",
+			Help: "Vendedores silenciados",
+			Run: func(_ context.Context, req commands.Request) (commands.Reply, error) {
+				return b.sellers(req.ChatID(), time.Now()), nil
 			},
 		},
 		{
@@ -183,7 +201,7 @@ func (b *botState) start(_ context.Context, req commands.Request) (commands.Repl
 		if err := b.people.Rename(chat, name); err != nil {
 			return commands.Reply{}, err
 		}
-		return commands.Say("👋 Ya estás dentro.\n\n" + howToAdd), nil
+		return b.menu(chat), nil
 	}
 
 	if len(b.people.All()) >= b.cfg.MaxUsers {
@@ -194,7 +212,146 @@ func (b *botState) start(_ context.Context, req commands.Request) (commands.Repl
 		return commands.Reply{}, err
 	}
 	b.log.Info("a chat joined", "chat", chat, "name", name)
-	return commands.Say("👋 ¡Hola! " + intro + "\n\n" + howToAdd + "\n\n" + signature(buildVersion)), nil
+	return commands.Reply{
+		Text: "👋 ¡Hola! " + intro + "\n\n" + howToAdd + "\n\n" + signature(buildVersion),
+		Keys: menuKeys(),
+	}, nil
+}
+
+// menuItems are the commands the menu offers, in its order.
+var menuItems = []struct{ label, command string }{
+	{"➕ Nueva búsqueda", "nueva"},
+	{"📋 Mis búsquedas", "busquedas"},
+	{"🔄 Buscar ahora", "ahora"},
+	{"🤫 Vendedores", "vendedores"},
+	{"❓ Ayuda", "ayuda"},
+}
+
+func menuKeys() *telegram.Keyboard {
+	keys := &telegram.Keyboard{}
+	for i, item := range menuItems {
+		button := telegram.Button{Text: item.label, Data: buttonMenu + item.command}
+		if i%2 == 0 {
+			keys.Rows = append(keys.Rows, []telegram.Button{button})
+		} else {
+			keys.Rows[len(keys.Rows)-1] = append(keys.Rows[len(keys.Rows)-1], button)
+		}
+	}
+	return keys
+}
+
+func (b *botState) menu(chat string) commands.Reply {
+	user, _ := b.people.Get(chat)
+	active, silenced := 0, 0
+	for _, search := range user.Searches {
+		if search.Muted {
+			silenced++
+		} else {
+			active++
+		}
+	}
+	var t strings.Builder
+	t.WriteString("🔎 <b>wallabot</b>")
+	switch {
+	case len(user.Searches) == 0:
+		t.WriteString("\nAún no tienes búsquedas")
+	case active == 1:
+		t.WriteString("\n1 búsqueda activa")
+	default:
+		fmt.Fprintf(&t, "\n%d búsquedas activas", active)
+	}
+	if silenced > 0 {
+		fmt.Fprintf(&t, "\n🔕 %d %s", silenced, plural(silenced, "silenciada", "silenciadas"))
+	}
+	if muted := user.MutedSellerCount(time.Now()); muted > 0 {
+		fmt.Fprintf(&t, "\n🤫 %s %s", sellers(muted), plural(muted, "silenciado", "silenciados"))
+	}
+	return commands.Reply{Text: t.String(), Keys: menuKeys()}
+}
+
+// runCommand answers a menu button as if its command had been written.
+func (b *botState) runCommand(ctx context.Context, chat, name string) (commands.Reply, error) {
+	id, err := strconv.ParseInt(chat, 10, 64)
+	if err != nil {
+		return commands.Reply{}, err
+	}
+	listener := &commands.Listener{}
+	listener.Commands = b.commands(listener)
+	for _, cmd := range listener.Commands {
+		if cmd.Name == name {
+			return cmd.Run(ctx, commands.Request{Chat: telegram.Chat{ID: id}})
+		}
+	}
+	return commands.Reply{}, nil
+}
+
+// sellers lists the silenced sellers by the last listing seen from each, since their ids say nothing.
+func (b *botState) sellers(chat string, now time.Time) commands.Reply {
+	user, _ := b.people.Get(chat)
+	var ids []string
+	for seller := range user.MutedSellers {
+		if user.SellerMuted(seller, now) {
+			ids = append(ids, seller)
+		}
+	}
+	if len(ids) == 0 {
+		return commands.Say("🤫 <b>No tienes vendedores silenciados</b>\n\n<i>Pulsa 🤫 Vendedor en un anuncio para dejar de ver lo suyo.</i>")
+	}
+	sort.Strings(ids)
+	titles := map[string]string{}
+	if seen, err := watch.LoadSeen(userDir(b.cfg, chat)); err == nil {
+		titles = seen.LastTitles()
+	}
+	keys := &telegram.Keyboard{}
+	for _, seller := range ids {
+		what := titles[seller]
+		if what == "" {
+			what = "Vendedor " + seller
+		}
+		if runes := []rune(what); len(runes) > 32 {
+			what = string(runes[:31]) + "…"
+		}
+		keys.Rows = append(keys.Rows, []telegram.Button{{
+			Text: "🔔 " + what + " - " + left(user.MutedSellers[seller], now),
+			Data: buttonUnmuteSeller + seller,
+		}})
+	}
+	if len(ids) > 1 {
+		keys.Rows = append(keys.Rows, []telegram.Button{{Text: "🔔 Quitar todos", Data: buttonUnmuteSellers, Style: "primary"}})
+	}
+	return commands.Reply{
+		Text: fmt.Sprintf("🤫 <b>%s %s</b>\n<i>Pulsa uno para volver a ver sus anuncios</i>",
+			capitalize(sellers(len(ids))), plural(len(ids), "silenciado", "silenciados")),
+		Keys: keys,
+	}
+}
+
+func left(until, now time.Time) string {
+	d := until.Sub(now)
+	switch {
+	case until.IsZero():
+		return "siempre"
+	case d < time.Hour:
+		return "menos de 1 h"
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%d h", int(d.Hours()))
+	}
+	return fmt.Sprintf("%d días", int(d.Hours()/24))
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+func capitalize(s string) string {
+	r := []rune(s)
+	if len(r) == 0 {
+		return s
+	}
+	return strings.ToUpper(string(r[0])) + string(r[1:])
 }
 
 func (b *botState) onText(ctx context.Context, req commands.Request) (commands.Reply, error) {
@@ -336,7 +493,7 @@ func (b *botState) onPress(ctx context.Context, press commands.Press) (string, *
 				return "", nil, err
 			}
 			b.log.Info("seller muted", "chat", chat, "seller", seller, "for", s.label)
-			done := [][]telegram.Button{{telegram.Off("🙅 Silenciado " + s.label)}}
+			done := [][]telegram.Button{{telegram.Off("🤫 Silenciado " + s.label)}}
 			return "No te mando nada más de este vendedor " + forHowLong(s), withSeller(press, done), nil
 		}
 		return "", nil, nil
@@ -348,10 +505,32 @@ func (b *botState) onPress(ctx context.Context, press commands.Press) (string, *
 		if err := b.people.UnmuteSellers(chat); err != nil {
 			return "", nil, err
 		}
+		// Pressed in /vendedores the list empties; in /busquedas the searches stay.
+		if press.Message != nil && press.Message.ReplyMarkup != nil && rowHasAny(press.Message.ReplyMarkup, buttonUnmuteSeller) {
+			return "Vuelvo a avisarte de todos los vendedores", &telegram.Keyboard{}, nil
+		}
 		return "Vuelvo a avisarte de todos los vendedores", b.keysOf(chat), nil
 
 	case buttonSent:
 		return b.sent(ctx, chat, arg)
+
+	case buttonMenu:
+		reply, err := b.runCommand(ctx, chat, arg)
+		if err != nil {
+			return err.Error(), nil, nil
+		}
+		if reply.Text != "" && b.bot != nil {
+			if err := b.bot.To(chat).Text(ctx, reply.Text, reply.Keys); err != nil {
+				return "", nil, err
+			}
+		}
+		return "", nil, nil
+
+	case buttonUnmuteSeller:
+		if err := b.people.UnmuteSeller(chat, arg); err != nil {
+			return "", nil, err
+		}
+		return "Vuelvo a avisarte de ese vendedor", b.sellers(chat, time.Now()).Keys, nil
 
 	case buttonSendHeld:
 		return b.sendHeld(ctx, chat)
@@ -519,7 +698,7 @@ func listingKeys(search watch.Search, item wallapop.SearchItem) *telegram.Keyboa
 }
 
 func askSeller(seller string) telegram.Button {
-	return telegram.Button{Text: "🙅 Vendedor", Data: buttonAskSeller + seller}
+	return telegram.Button{Text: "🤫 Vendedor", Data: buttonAskSeller + seller}
 }
 
 func silenceRows(seller string) [][]telegram.Button {
@@ -539,11 +718,21 @@ func forHowLong(s silence) string {
 
 // sellerButton also matches the label an earlier silence left, which has no data.
 func sellerButton(button telegram.Button) bool {
-	if button.Disabled != nil && strings.HasPrefix(button.Text, "🙅") {
+	// 🙅 is the label of listings sent before 🤫.
+	if button.Disabled != nil && (strings.HasPrefix(button.Text, "🤫") || strings.HasPrefix(button.Text, "🙅")) {
 		return true
 	}
 	for _, verb := range []string{buttonAskSeller, buttonMuteSeller, buttonKeepSeller} {
 		if strings.HasPrefix(button.Data, verb) {
+			return true
+		}
+	}
+	return false
+}
+
+func rowHasAny(keys *telegram.Keyboard, verb string) bool {
+	for _, row := range keys.Rows {
+		if rowHas(row, verb) {
 			return true
 		}
 	}
@@ -761,7 +950,7 @@ func searchKeys(user users.User) *telegram.Keyboard {
 	}
 	if muted := user.MutedSellerCount(time.Now()); muted > 0 {
 		keys.Rows = append(keys.Rows, []telegram.Button{
-			{Text: fmt.Sprintf("🙅 Volver a avisar de %s", sellers(muted)), Data: buttonUnmuteSellers},
+			{Text: fmt.Sprintf("🤫 Volver a avisar de %s", sellers(muted)), Data: buttonUnmuteSellers},
 		})
 	}
 	if len(keys.Rows) == 0 {
@@ -793,7 +982,7 @@ func searchesText(user users.User, last watch.Result, now time.Time) string {
 	}
 	t.WriteString("\n<i>🔔 silenciar - 📋 lo que te he mandado - ✏️ renombrar - 🗑 eliminar</i>")
 	if muted := user.MutedSellerCount(now); muted > 0 {
-		fmt.Fprintf(&t, "\n🙅 %s silenciados", sellers(muted))
+		fmt.Fprintf(&t, "\n🤫 %s %s", sellers(muted), plural(muted, "silenciado", "silenciados"))
 	}
 	if !last.StartedAt.IsZero() {
 		fmt.Fprintf(&t, "\n\n🕐 Última revisión %s", ago(last.StartedAt.Add(last.Duration), now))

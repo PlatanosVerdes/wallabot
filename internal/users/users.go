@@ -340,6 +340,20 @@ func (s *Store) MuteSeller(chat, seller string, until, now time.Time) error {
 	return s.save()
 }
 
+func (s *Store) UnmuteSeller(chat, seller string) error {
+	if err := s.lock(); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	defer s.mu.Unlock()
+	user, ok := s.users[chat]
+	if !ok {
+		return ErrUnknown
+	}
+	delete(user.MutedSellers, seller)
+	return s.save()
+}
+
 func (s *Store) UnmuteSellers(chat string) error {
 	if err := s.lock(); err != nil {
 		s.mu.Unlock()
