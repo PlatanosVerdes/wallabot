@@ -644,6 +644,9 @@ func TestASharedSearchIsCopiedByWhoeverOpensTheLink(t *testing.T) {
 		share.Query().Get("url") != "https://t.me/WuallaBot?start=s_"+search.ID {
 		t.Fatalf("the share link is %v", share)
 	}
+	if strings.Contains(share.RawQuery, "+") || !strings.Contains(share.Query().Get("text"), "«escape xsr 900»") {
+		t.Fatalf("the share text is %q", share.RawQuery)
+	}
 
 	// A stranger joins through the link and gets the search, not the owner's other data.
 	reply, err := b.start(ctx, commands.Request{Chat: telegram.Chat{ID: 200, FirstName: "Ana"}, Args: "s_" + search.ID})
