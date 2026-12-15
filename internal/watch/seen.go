@@ -46,6 +46,8 @@ type Record struct {
 	SearchID string    `json:"search_id,omitempty"`
 	URL      string    `json:"url,omitempty"`
 	Photos   []string  `json:"photos,omitempty"`
+	// Waiting keeps a listing held back by the alert cap, whole, for the next round to send.
+	Waiting *wallapop.SearchItem `json:"waiting,omitempty"`
 }
 
 type Seen struct {
@@ -190,6 +192,33 @@ func (s *Seen) MarkSent(item wallapop.SearchItem, searchID string, at time.Time)
 	}
 	rec := &s.Records[i]
 	rec.Sent, rec.SearchID, rec.URL, rec.Photos = at, searchID, item.URL(), item.Photos()
+}
+
+func (s *Seen) Hold(item wallapop.SearchItem, searchID string) {
+	i, ok := s.index[item.ID]
+	if !ok {
+		return
+	}
+	held := item
+	s.Records[i].Waiting, s.Records[i].SearchID = &held, searchID
+}
+
+func (s *Seen) Release(id string) {
+	if i, ok := s.index[id]; ok {
+		s.Records[i].Waiting = nil
+	}
+}
+
+// Queue answers the held listings of the given searches, oldest first.
+func (s *Seen) Queue(searchIDs map[string]bool) []Record {
+	var queue []Record
+	for _, rec := range s.Records {
+		if rec.Waiting != nil && searchIDs[rec.SearchID] {
+			queue = append(queue, rec)
+		}
+	}
+	sort.SliceStable(queue, func(i, j int) bool { return queue[i].FirstSeen.Before(queue[j].FirstSeen) })
+	return queue
 }
 
 func (s *Seen) Find(id string) (Record, bool) {

@@ -375,36 +375,33 @@ func TestASellerIsSilencedForAWhile(t *testing.T) {
 	ctx := context.Background()
 	item := spamListing()
 	keys := listingKeys(watch.Search{ID: "s1", Name: "escape xsr 900"}, item)
+	if len(keys.Rows) != 2 || keys.Rows[1][0].Text != "📷 3 fotos" || !sellerButton(keys.Rows[1][1]) {
+		t.Fatalf("the listing has %+v", keys.Rows)
+	}
 
 	_, asked, _ := b.onPress(ctx, pressOn(keys, buttonAskSeller+item.UserID))
-	if asked.Rows[0][0].URL != item.URL() || !rowHas(asked.Rows[1], buttonPhoto) {
+	if asked.Rows[0][0].URL != item.URL() || len(asked.Rows) != 3 {
 		t.Fatalf("the choice lost the other buttons: %+v", asked.Rows)
 	}
-	if !rowHas(asked.Rows[len(asked.Rows)-2], buttonMuteSeller) {
-		t.Fatalf("no durations offered: %+v", asked.Rows)
+	if last := asked.Rows[2]; last[0].Data != buttonAlbum+item.ID || last[1].Data != buttonKeepSeller+item.UserID {
+		t.Fatalf("the photos did not stay next to Cancelar: %+v", last)
 	}
 
 	_, back, _ := b.onPress(ctx, pressOn(asked, buttonKeepSeller+item.UserID))
-	if len(back.Rows) != len(keys.Rows) || !rowHas(back.Rows[len(back.Rows)-1], buttonAskSeller) {
-		t.Fatalf("cancel did not bring the button back: %+v", back.Rows)
+	if len(back.Rows) != 2 || back.Rows[1][0].Data != buttonAlbum+item.ID || back.Rows[1][1].Data != buttonAskSeller+item.UserID {
+		t.Fatalf("cancel did not bring the buttons back: %+v", back.Rows)
 	}
 	if user, _ := b.people.Get(ownerChat); user.MutedSellerCount(time.Now()) != 0 {
 		t.Fatal("cancel muted the seller")
 	}
 
 	_, done, _ := b.onPress(ctx, pressOn(asked, buttonMuteSeller+"w"+item.UserID))
-	last := done.Rows[len(done.Rows)-1]
-	if len(done.Rows) != len(keys.Rows) || !strings.Contains(last[0].Text, "1 semana") {
+	if len(done.Rows) != 2 || done.Rows[1][0].Data != buttonAlbum+item.ID || !strings.Contains(done.Rows[1][1].Text, "1 semana") {
 		t.Fatalf("the silence was not shown: %+v", done.Rows)
 	}
 	user, _ := b.people.Get(ownerChat)
 	if !user.SellerMuted(item.UserID, time.Now().Add(6*24*time.Hour)) || user.SellerMuted(item.UserID, time.Now().Add(8*24*time.Hour)) {
 		t.Fatalf("muted %v", user.MutedSellers)
-	}
-
-	// Turning a photo afterwards keeps the label.
-	if kept := withRow(pressOn(done, ""), photoRow, [][]telegram.Button{photoButtons(item.ID, 1, 3)}); !sellerRow(kept.Rows[len(kept.Rows)-1]) {
-		t.Fatalf("the label went: %+v", kept.Rows)
 	}
 
 	if keys := searchKeys(user); !strings.Contains(keys.Rows[len(keys.Rows)-1][0].Text, "1 vendedor") {
@@ -416,13 +413,14 @@ func TestASellerIsSilencedForAWhile(t *testing.T) {
 	}
 }
 
-func TestTheArrowsTurnThePhoto(t *testing.T) {
+// The arrows of listings sent before the album send the album too.
+func TestThePhotosArriveAsOneAlbum(t *testing.T) {
 	b := newBot(t)
-	var got url.Values
+	got := make(chan url.Values, 2)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
-		if strings.HasSuffix(r.URL.Path, "/editMessageMedia") {
-			got = r.PostForm
+		if strings.HasSuffix(r.URL.Path, "/sendMediaGroup") {
+			got <- r.PostForm
 		}
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
@@ -440,18 +438,21 @@ func TestTheArrowsTurnThePhoto(t *testing.T) {
 	}
 
 	keys := listingKeys(watch.Search{ID: "s1", Name: "escape"}, item)
-	press := pressOn(keys, keys.Rows[1][0].Data)
-	press.Message.Caption = "🆕 Escape Mivv"
-	if _, _, err := b.onPress(context.Background(), press); err != nil {
-		t.Fatal(err)
-	}
-	var media struct{ Media, Caption string }
-	_ = json.Unmarshal([]byte(got.Get("media")), &media)
-	if media.Media != "https://cdn/2.jpg" || media.Caption != "🆕 Escape Mivv" {
-		t.Fatalf("◀️ from the first photo sent %+v", media)
-	}
-	if !strings.Contains(got.Get("reply_markup"), "3/3") || !strings.Contains(got.Get("reply_markup"), "Silenciar vendedor") {
-		t.Fatalf("the buttons became %s", got.Get("reply_markup"))
+	for _, data := range []string{keys.Rows[1][0].Data, buttonPhoto + item.ID + ":1"} {
+		notice, _, err := b.onPress(context.Background(), pressOn(keys, data))
+		if err != nil || !strings.Contains(notice, "3 fotos") {
+			t.Fatalf("%s answered %q, %v", data, notice, err)
+		}
+		select {
+		case form := <-got:
+			var media []struct{ Media string }
+			_ = json.Unmarshal([]byte(form.Get("media")), &media)
+			if len(media) != 3 || media[2].Media != "https://cdn/2.jpg" || !strings.Contains(form.Get("reply_parameters"), `"message_id":7`) {
+				t.Fatalf("%s sent %v", data, form)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s sent no album", data)
+		}
 	}
 }
 
@@ -472,5 +473,47 @@ func TestTheListShowsWhatASearchSent(t *testing.T) {
 	}
 	if _, any := sentText(search, nil, now); any {
 		t.Fatal("an empty list was offered")
+	}
+}
+
+func TestHeldListingsWaitForAYes(t *testing.T) {
+	for _, answer := range []string{buttonSendHeld, buttonDropHeld} {
+		b := newBot(t)
+		ctx := context.Background()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+		t.Cleanup(srv.Close)
+		b.bot = telegram.New("token", ownerChat)
+		b.bot.APIURL = srv.URL + "/bot"
+		b.cfg.BaseURL = srv.URL
+		_, _ = b.onText(ctx, commands.Request{Chat: telegram.Chat{ID: 100}, Args: "escape xsr 900"})
+		user, _ := b.people.Get(ownerChat)
+		search := user.Searches[0]
+
+		item := spamListing()
+		_ = os.MkdirAll(userDir(b.cfg, ownerChat), 0o755)
+		seen, _ := watch.LoadSeen(userDir(b.cfg, ownerChat))
+		seen.Add(item, nil, search.Name, time.Now())
+		seen.Hold(item, search.ID)
+		if err := seen.Save(); err != nil {
+			t.Fatal(err)
+		}
+
+		_, keys, err := b.onButton(ctx, ownerChat, answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]string{buttonSendHeld: "1 enviado", buttonDropHeld: "no te los mando"}[answer]
+		if !strings.Contains(keys.Rows[0][0].Text, want) {
+			t.Fatalf("%s left %+v", answer, keys.Rows)
+		}
+		seen, _ = watch.LoadSeen(userDir(b.cfg, ownerChat))
+		if queue := seen.Queue(map[string]bool{search.ID: true}); len(queue) != 0 {
+			t.Fatalf("%s kept %d in the queue", answer, len(queue))
+		}
+		if sent := seen.SentBy(search.ID); (answer == buttonSendHeld) != (len(sent) == 1) {
+			t.Fatalf("%s sent %d", answer, len(sent))
+		}
 	}
 }

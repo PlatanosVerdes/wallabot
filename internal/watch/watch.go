@@ -45,7 +45,8 @@ type Search struct {
 type Notifier interface {
 	Listing(ctx context.Context, search Search, item wallapop.SearchItem) error
 	Cheaper(ctx context.Context, search Search, item wallapop.SearchItem, before float64) error
-	Say(ctx context.Context, text string) error
+	// Held asks whether to send the listings the cap left in the queue.
+	Held(ctx context.Context, count int) error
 }
 
 type Failure struct {
@@ -147,6 +148,20 @@ func Run(ctx context.Context, client Searcher, seen *Seen, searches []Search, no
 
 	hasher := NewHasher(opt.PhotosPerItem)
 	now := time.Now()
+	full := func() bool { return opt.MaxAlerts > 0 && len(res.New)+len(res.Cheaper) >= opt.MaxAlerts }
+	muted := func(item wallapop.SearchItem) bool {
+		return opt.MutedSeller != nil && item.UserID != "" && opt.MutedSeller(item.UserID)
+	}
+	announce := func(search Search, item wallapop.SearchItem) {
+		sendListing(ctx, client, seen, notify, log, &res, search, item, now)
+	}
+
+	ids := make(map[string]bool, len(searches))
+	for _, search := range searches {
+		ids[search.ID] = true
+	}
+
+	heldNow := 0
 	for _, search := range searches {
 		res.Watched++
 		if err := ctx.Err(); err != nil {
@@ -171,7 +186,7 @@ func Run(ctx context.Context, client Searcher, seen *Seen, searches []Search, no
 		sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt < items[j].CreatedAt })
 
 		for _, item := range items {
-			if opt.MutedSeller != nil && item.UserID != "" && opt.MutedSeller(item.UserID) {
+			if muted(item) {
 				if !seen.Known(item.ID) {
 					log.Info("muted seller", "title", item.Title, "seller", item.UserID, "search", search.Name)
 					res.FromMutedSellers++
@@ -184,8 +199,7 @@ func Run(ctx context.Context, client Searcher, seen *Seen, searches []Search, no
 				if opt.Drop <= 0 || !worth {
 					continue
 				}
-				if opt.MaxAlerts > 0 && len(res.New)+len(res.Cheaper) >= opt.MaxAlerts {
-					res.Held++
+				if full() {
 					continue
 				}
 				res.Cheaper = append(res.Cheaper, Hit{
@@ -222,39 +236,26 @@ func Run(ctx context.Context, client Searcher, seen *Seen, searches []Search, no
 			switch {
 			case firstPass, opt.MaxAge > 0 && now.Sub(item.Created()) > opt.MaxAge:
 				res.Seeded++
-			case opt.MaxAlerts > 0 && len(res.New)+len(res.Cheaper) >= opt.MaxAlerts:
-				res.Held++
+			case full():
+				heldNow++
+				if !opt.DryRun {
+					seen.Hold(item, search.ID)
+				}
 			default:
-				res.New = append(res.New, Hit{
-					Search: search.Name, Title: item.Title,
-					Price: item.Price.Amount, City: item.Where(), URL: item.URL(),
-				})
-				if notify == nil {
-					continue
-				}
-				if detailer, ok := client.(Detailer); ok {
-					if d, err := detailer.Details(ctx, item.ID); err == nil {
-						item.Details = &d
-					} else if !errors.Is(err, errNoDetails) {
-						log.Warn("listing sent without its details", "title", item.Title, "err", err)
-					}
-				}
-				if err := notify.Listing(ctx, search, item); err != nil {
-					log.Error("could not send the message", "title", item.Title, "err", err)
-					res.Failures = append(res.Failures, Failure{Search: search.Name, Error: err.Error()})
-					continue
-				}
-				seen.MarkSent(item, search.ID, now)
+				announce(search, item)
 			}
 		}
 		seen.MarkWatched(search.ID, now)
 	}
 
-	// A flood is capped: a hundred messages in a row is a reason to mute the bot.
-	if res.Held > 0 && notify != nil && !opt.DryRun {
-		text := fmt.Sprintf("… y %d anuncios nuevos mas en esta ronda, sin mandar.", res.Held)
-		if err := notify.Say(ctx, text); err != nil {
-			log.Error("could not send the tail message", "err", err)
+	res.Held = heldNow
+	if !opt.DryRun {
+		res.Held = len(seen.Queue(ids))
+	}
+	// A flood is capped and the rest waits for a yes: a hundred messages in a row is a reason to mute the bot.
+	if heldNow > 0 && notify != nil && !opt.DryRun {
+		if err := notify.Held(ctx, res.Held); err != nil {
+			log.Error("could not ask about the held listings", "err", err)
 		}
 	}
 
@@ -267,6 +268,78 @@ func Run(ctx context.Context, client Searcher, seen *Seen, searches []Search, no
 		res.Failures = append(res.Failures, Failure{Search: "seen.json", Error: err.Error()})
 	}
 	return res
+}
+
+func sendListing(ctx context.Context, client Searcher, seen *Seen, notify Notifier, log *slog.Logger,
+	res *Result, search Search, item wallapop.SearchItem, now time.Time) {
+	res.New = append(res.New, Hit{
+		Search: search.Name, Title: item.Title,
+		Price: item.Price.Amount, City: item.Where(), URL: item.URL(),
+	})
+	if notify == nil {
+		return
+	}
+	if detailer, ok := client.(Detailer); ok {
+		if d, err := detailer.Details(ctx, item.ID); err == nil {
+			item.Details = &d
+		} else if !errors.Is(err, errNoDetails) {
+			log.Warn("listing sent without its details", "title", item.Title, "err", err)
+		}
+	}
+	if err := notify.Listing(ctx, search, item); err != nil {
+		log.Error("could not send the message", "title", item.Title, "err", err)
+		res.Failures = append(res.Failures, Failure{Search: search.Name, Error: err.Error()})
+		return
+	}
+	seen.MarkSent(item, search.ID, now)
+}
+
+// SendQueue sends what the cap held back, oldest first and up to the cap, and asks again about the rest.
+// A queued listing from a seller silenced meanwhile leaves the queue without a message.
+func SendQueue(ctx context.Context, client Searcher, seen *Seen, searches []Search, notify Notifier, opt Options, log *slog.Logger) Result {
+	res := Result{StartedAt: time.Now()}
+	now := time.Now()
+	byID := make(map[string]Search, len(searches))
+	ids := make(map[string]bool, len(searches))
+	for _, search := range searches {
+		byID[search.ID], ids[search.ID] = search, true
+	}
+	for _, rec := range seen.Queue(ids) {
+		if opt.MaxAlerts > 0 && len(res.New) >= opt.MaxAlerts {
+			break
+		}
+		item := *rec.Waiting
+		seen.Release(item.ID)
+		if opt.MutedSeller != nil && item.UserID != "" && opt.MutedSeller(item.UserID) {
+			res.FromMutedSellers++
+			continue
+		}
+		sendListing(ctx, client, seen, notify, log, &res, byID[rec.SearchID], item, now)
+	}
+	res.Held = len(seen.Queue(ids))
+	if res.Held > 0 && notify != nil {
+		if err := notify.Held(ctx, res.Held); err != nil {
+			log.Error("could not ask about the held listings", "err", err)
+		}
+	}
+	if err := seen.Save(); err != nil {
+		res.Failures = append(res.Failures, Failure{Search: "seen.json", Error: err.Error()})
+	}
+	res.Duration = time.Since(res.StartedAt).Round(time.Second)
+	return res
+}
+
+// DropQueue forgets the held listings of the given searches and answers how many there were.
+func DropQueue(seen *Seen, searches []Search) (int, error) {
+	ids := make(map[string]bool, len(searches))
+	for _, search := range searches {
+		ids[search.ID] = true
+	}
+	queue := seen.Queue(ids)
+	for _, rec := range queue {
+		seen.Release(rec.ID)
+	}
+	return len(queue), seen.Save()
 }
 
 func photoURLs(item wallapop.SearchItem) []string {

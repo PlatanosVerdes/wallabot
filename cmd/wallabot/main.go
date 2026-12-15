@@ -389,18 +389,7 @@ func runWatch(ctx context.Context, cfg config.Config, people *users.Store, log *
 		if r.Chat != "" && user.Chat != r.Chat {
 			continue
 		}
-		var searches []watch.Search
-		silenced := 0
-		for _, search := range user.Searches {
-			if r.Search != "" && search.ID != r.Search {
-				continue
-			}
-			if search.Muted && r.Search == "" {
-				silenced++
-				continue
-			}
-			searches = append(searches, watch.Search{ID: search.ID, Name: search.Name, Query: search.Values()})
-		}
+		searches, silenced := watched(user, r.Search)
 		if len(searches) == 0 {
 			total.Merge(watch.Result{Silenced: silenced})
 			continue
@@ -426,7 +415,8 @@ func runWatch(ctx context.Context, cfg config.Config, people *users.Store, log *
 			notify = &messenger{bot: bot.To(user.Chat)}
 		}
 		userOpt := opt
-		userOpt.MutedSeller = func(seller string) bool { return user.SellerMuted(seller, time.Now()) }
+		// Read live, so a seller silenced while this round is sending stops at the next listing.
+		userOpt.MutedSeller = mutedSeller(people, user.Chat)
 		res := watch.Run(ctx, catalogue, seen, searches, notify, userOpt, log)
 		res.Silenced = silenced
 		for i := range res.New {
@@ -454,6 +444,30 @@ func runWatch(ctx context.Context, cfg config.Config, people *users.Store, log *
 	return total
 }
 
+// watched answers the searches a round reads: the one picked, or every one not silenced.
+func watched(user users.User, picked string) ([]watch.Search, int) {
+	var searches []watch.Search
+	silenced := 0
+	for _, search := range user.Searches {
+		if picked != "" && search.ID != picked {
+			continue
+		}
+		if search.Muted && picked == "" {
+			silenced++
+			continue
+		}
+		searches = append(searches, watch.Search{ID: search.ID, Name: search.Name, Query: search.Values()})
+	}
+	return searches, silenced
+}
+
+func mutedSeller(people *users.Store, chat string) func(string) bool {
+	return func(seller string) bool {
+		current, _ := people.Get(chat)
+		return current.SellerMuted(seller, time.Now())
+	}
+}
+
 type messenger struct{ bot *telegram.Bot }
 
 func (m *messenger) Listing(ctx context.Context, search watch.Search, item wallapop.SearchItem) error {
@@ -465,8 +479,8 @@ func (m *messenger) Cheaper(ctx context.Context, search watch.Search, item walla
 		listingKeys(search, item))
 }
 
-func (m *messenger) Say(ctx context.Context, text string) error {
-	return m.bot.Text(ctx, telegram.Escape(text), nil)
+func (m *messenger) Held(ctx context.Context, count int) error {
+	return m.bot.Text(ctx, heldText(count), heldKeys())
 }
 
 type printer struct{ chat string }
@@ -487,9 +501,9 @@ func (p printer) Cheaper(_ context.Context, search watch.Search, item wallapop.S
 	return nil
 }
 
-func (p printer) Say(_ context.Context, text string) error {
+func (p printer) Held(_ context.Context, count int) error {
 	fmt.Println("--- to", p.chat)
-	fmt.Println(text)
+	fmt.Println(heldText(count))
 	return nil
 }
 

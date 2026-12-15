@@ -22,7 +22,7 @@ wallabot searches add --chat <id> '<address or text>'
 | `WALLA_SEARCH_PAGES` | `3` | Pages on a deep round |
 | `WALLA_DEEP_EVERY` | `1h` | How often a round is deep |
 | `WALLA_WATCH_MAX_AGE` | `24h` | Older listings are not announced |
-| `WALLA_WATCH_MAX_ALERTS` | `10` | Messages per chat per round |
+| `WALLA_WATCH_MAX_ALERTS` | `10` | Messages per chat per round; the bot asks whether to send the rest |
 | `WALLA_WATCH_PHOTOS` | `2` | Photos hashed per listing |
 | `WALLA_WATCH_DROP` | `5` | % drop to announce a cheaper listing (`0` = off) |
 | `WALLA_SEEN_TTL` | `720h` | How long a listing is remembered |

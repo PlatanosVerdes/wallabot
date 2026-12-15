@@ -33,8 +33,8 @@ func (r *recorder) Cheaper(_ context.Context, search Search, item wallapop.Searc
 	return nil
 }
 
-func (r *recorder) Say(_ context.Context, text string) error {
-	r.said = append(r.said, text)
+func (r *recorder) Held(_ context.Context, count int) error {
+	r.said = append(r.said, fmt.Sprintf("%d anuncios", count))
 	return nil
 }
 
@@ -188,6 +188,46 @@ func TestFloodIsCapped(t *testing.T) {
 	}
 	if len(notify.said) != 1 || !strings.Contains(notify.said[0], "3 anuncios") {
 		t.Fatalf("the tail message was %v", notify.said)
+	}
+
+	// A round leaves the queue alone; a yes sends it, oldest first, and a muted seller's leave it.
+	Run(context.Background(), client, seen, searches, notify, opt, quiet())
+	if len(notify.listings) != 2 || len(notify.said) != 1 {
+		t.Fatalf("a round without a yes sent %v and asked %v", notify.listings, notify.said)
+	}
+	opt.MutedSeller = func(seller string) bool { return seller == "seller-n3" }
+	res = SendQueue(context.Background(), client, seen, searches, notify, opt, quiet())
+	if len(notify.listings) != 4 || !strings.HasSuffix(notify.listings[2], "numero 2") || res.Held != 0 {
+		t.Fatalf("after the yes sent %v, held %d", notify.listings, res.Held)
+	}
+	if res.FromMutedSellers != 1 {
+		t.Fatalf("from muted sellers = %d, expected 1", res.FromMutedSellers)
+	}
+	if SendQueue(context.Background(), client, seen, searches, notify, opt, quiet()); len(notify.listings) != 4 {
+		t.Fatalf("a queued listing was sent twice: %v", notify.listings)
+	}
+}
+
+func TestANoEmptiesTheQueue(t *testing.T) {
+	searches := []Search{newSearch("s1", "kallax")}
+	fake := &fakeWallapop{}
+	client, opt := newWatcher(t, fake)
+	opt.MaxAlerts = 1
+	fake.items = []wallapop.SearchItem{newItem("seed", "Algo", 10, time.Minute, fake.photo("seed"))}
+	seen, _ := LoadSeen(t.TempDir())
+	notify := &recorder{}
+	Run(context.Background(), client, seen, searches, notify, opt, quiet())
+
+	fake.items = append(fake.items,
+		newItem("a", "Mesa roble", 100, time.Minute, fake.photo("a")),
+		newItem("b", "Silla azul", 30, time.Minute, fake.photo("b")))
+	Run(context.Background(), client, seen, searches, notify, opt, quiet())
+
+	if dropped, err := DropQueue(seen, searches); err != nil || dropped != 1 {
+		t.Fatalf("dropped %d, %v", dropped, err)
+	}
+	if SendQueue(context.Background(), client, seen, searches, notify, opt, quiet()); len(notify.listings) != 1 {
+		t.Fatalf("a no still sent %v", notify.listings)
 	}
 }
 

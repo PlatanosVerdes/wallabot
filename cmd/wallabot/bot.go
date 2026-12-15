@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,11 +31,15 @@ const (
 	buttonStay      = "x:"
 	buttonSent      = "h:"
 	// Listing buttons carry Wallapop ids: twelve characters for a listing or a seller.
+	buttonAlbum = "f:"
+	// buttonPhoto is the arrow of listings sent before the album; it sends the album too.
 	buttonPhoto         = "p:"
 	buttonAskSeller     = "s:"
 	buttonMuteSeller    = "S:"
 	buttonKeepSeller    = "c:"
 	buttonUnmuteSellers = "u:"
+	buttonSendHeld      = "q:"
+	buttonDropHeld      = "Q:"
 )
 
 // sentShown keeps the list of a search's listings well under Telegram's 4096 characters.
@@ -309,11 +312,12 @@ func (b *botState) onPress(ctx context.Context, press commands.Press) (string, *
 	}
 
 	switch verb {
-	case buttonPhoto:
-		return b.turnPhoto(ctx, press, arg)
+	case buttonAlbum, buttonPhoto:
+		id, _, _ := strings.Cut(arg, ":")
+		return b.album(press, id)
 
 	case buttonAskSeller:
-		return "¿Cuánto tiempo?", withRow(press, sellerRow, silenceRows(arg)), nil
+		return "¿Cuánto tiempo?", withSeller(press, silenceRows(arg)), nil
 
 	case buttonMuteSeller:
 		if len(arg) < 2 {
@@ -332,13 +336,13 @@ func (b *botState) onPress(ctx context.Context, press commands.Press) (string, *
 				return "", nil, err
 			}
 			b.log.Info("seller muted", "chat", chat, "seller", seller, "for", s.label)
-			done := [][]telegram.Button{{telegram.Off("🙅 Vendedor silenciado " + forHowLong(s))}}
-			return "No te mando nada más de este vendedor " + forHowLong(s), withRow(press, sellerRow, done), nil
+			done := [][]telegram.Button{{telegram.Off("🙅 Silenciado " + s.label)}}
+			return "No te mando nada más de este vendedor " + forHowLong(s), withSeller(press, done), nil
 		}
 		return "", nil, nil
 
 	case buttonKeepSeller:
-		return "", withRow(press, sellerRow, [][]telegram.Button{askSeller(arg)}), nil
+		return "", withSeller(press, [][]telegram.Button{{askSeller(arg)}}), nil
 
 	case buttonUnmuteSellers:
 		if err := b.people.UnmuteSellers(chat); err != nil {
@@ -348,6 +352,12 @@ func (b *botState) onPress(ctx context.Context, press commands.Press) (string, *
 
 	case buttonSent:
 		return b.sent(ctx, chat, arg)
+
+	case buttonSendHeld:
+		return b.sendHeld(ctx, chat)
+
+	case buttonDropHeld:
+		return b.dropHeld(chat)
 
 	case buttonToggle:
 		search, err := b.people.Search(chat, arg)
@@ -495,25 +505,21 @@ func listingKeys(search watch.Search, item wallapop.SearchItem) *telegram.Keyboa
 		{Text: "🔗 Ver anuncio", URL: item.URL(), Style: "primary"},
 		{Text: "🔕 Silenciar búsqueda", Data: buttonMute + search.ID, Style: "danger"},
 	}}}
+	var more []telegram.Button
 	if photos := len(item.Photos()); photos > 1 {
-		keys.Rows = append(keys.Rows, photoButtons(item.ID, 0, photos))
+		more = append(more, telegram.Button{Text: fmt.Sprintf("📷 %d fotos", photos), Data: buttonAlbum + item.ID})
 	}
 	if item.UserID != "" {
-		keys.Rows = append(keys.Rows, askSeller(item.UserID))
+		more = append(more, askSeller(item.UserID))
+	}
+	if len(more) > 0 {
+		keys.Rows = append(keys.Rows, more)
 	}
 	return keys
 }
 
-func photoButtons(id string, at, total int) []telegram.Button {
-	return []telegram.Button{
-		{Text: "◀️", Data: fmt.Sprintf("%s%s:%d", buttonPhoto, id, (at+total-1)%total)},
-		telegram.Off(fmt.Sprintf("📷 %d/%d", at+1, total)),
-		{Text: "▶️", Data: fmt.Sprintf("%s%s:%d", buttonPhoto, id, (at+1)%total)},
-	}
-}
-
-func askSeller(seller string) []telegram.Button {
-	return []telegram.Button{{Text: "🙅 Silenciar vendedor", Data: buttonAskSeller + seller}}
+func askSeller(seller string) telegram.Button {
+	return telegram.Button{Text: "🙅 Vendedor", Data: buttonAskSeller + seller}
 }
 
 func silenceRows(seller string) [][]telegram.Button {
@@ -531,14 +537,17 @@ func forHowLong(s silence) string {
 	return "durante " + s.label
 }
 
-func photoRow(row []telegram.Button) bool { return rowHas(row, buttonPhoto) }
-
-// sellerRow also matches the label an earlier silence left, which has no data.
-func sellerRow(row []telegram.Button) bool {
-	if len(row) == 1 && row[0].Disabled != nil && strings.HasPrefix(row[0].Text, "🙅") {
+// sellerButton also matches the label an earlier silence left, which has no data.
+func sellerButton(button telegram.Button) bool {
+	if button.Disabled != nil && strings.HasPrefix(button.Text, "🙅") {
 		return true
 	}
-	return rowHas(row, buttonAskSeller, buttonMuteSeller, buttonKeepSeller)
+	for _, verb := range []string{buttonAskSeller, buttonMuteSeller, buttonKeepSeller} {
+		if strings.HasPrefix(button.Data, verb) {
+			return true
+		}
+	}
+	return false
 }
 
 func rowHas(row []telegram.Button, verbs ...string) bool {
@@ -552,36 +561,46 @@ func rowHas(row []telegram.Button, verbs ...string) bool {
 	return false
 }
 
-// withRow swaps the rows that match for the given ones and keeps the rest of the pressed message's buttons.
-func withRow(press commands.Press, match func([]telegram.Button) bool, rows [][]telegram.Button) *telegram.Keyboard {
-	keys := &telegram.Keyboard{}
-	placed := false
+// withSeller swaps the seller's buttons for the given rows; the buttons sharing their row move to the last one.
+func withSeller(press commands.Press, rows [][]telegram.Button) *telegram.Keyboard {
 	var old [][]telegram.Button
 	if press.Message != nil && press.Message.ReplyMarkup != nil {
 		old = press.Message.ReplyMarkup.Rows
 	}
+	keys := &telegram.Keyboard{}
+	var neighbours []telegram.Button
+	at := -1
 	for _, row := range old {
-		if !match(row) {
+		var others []telegram.Button
+		matched := false
+		for _, button := range row {
+			if sellerButton(button) {
+				matched = true
+			} else {
+				others = append(others, button)
+			}
+		}
+		if !matched {
 			keys.Rows = append(keys.Rows, row)
 			continue
 		}
-		if !placed {
-			keys.Rows = append(keys.Rows, rows...)
-			placed = true
+		neighbours = append(neighbours, others...)
+		if at < 0 {
+			at = len(keys.Rows)
 		}
 	}
-	if !placed {
-		keys.Rows = append(keys.Rows, rows...)
+	if at < 0 {
+		at = len(keys.Rows)
 	}
+	rows = append([][]telegram.Button(nil), rows...)
+	last := len(rows) - 1
+	rows[last] = append(append([]telegram.Button(nil), neighbours...), rows[last]...)
+	keys.Rows = append(keys.Rows[:at], append(rows, keys.Rows[at:]...)...)
 	return keys
 }
 
-func (b *botState) turnPhoto(ctx context.Context, press commands.Press, arg string) (string, *telegram.Keyboard, error) {
-	id, at, ok := strings.Cut(arg, ":")
-	index, err := strconv.Atoi(at)
-	if !ok || err != nil || press.Message == nil {
-		return "", nil, nil
-	}
+// album answers at once and sends the photos after: Telegram fetches each one from Wallapop first.
+func (b *botState) album(press commands.Press, id string) (string, *telegram.Keyboard, error) {
 	seen, err := watch.LoadSeen(userDir(b.cfg, press.Chat))
 	if err != nil {
 		return "", nil, err
@@ -590,13 +609,94 @@ func (b *botState) turnPhoto(ctx context.Context, press commands.Press, arg stri
 	if !found || len(rec.Photos) == 0 {
 		return "Ya no tengo las fotos de este anuncio", nil, nil
 	}
-	index %= len(rec.Photos)
-	keys := withRow(press, photoRow, [][]telegram.Button{photoButtons(id, index, len(rec.Photos))})
 	if b.bot == nil {
 		return "", nil, nil
 	}
-	msg := press.Message
-	return "", nil, b.bot.To(press.Chat).EditPhoto(ctx, msg.MessageID, rec.Photos[index], msg.Caption, msg.CaptionEntities, keys)
+	var replyTo int64
+	if press.Message != nil {
+		replyTo = press.Message.MessageID
+	}
+	bot := b.bot.To(press.Chat)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if err := bot.Album(ctx, rec.Photos, replyTo); err != nil {
+			b.log.Error("could not send the photos", "listing", id, "err", err)
+		}
+	}()
+	return fmt.Sprintf("Te mando las %d fotos", len(rec.Photos)), nil, nil
+}
+
+func heldText(count int) string {
+	if count == 1 {
+		return "… y 1 anuncio más. ¿Quieres verlo?"
+	}
+	return fmt.Sprintf("… y %d anuncios más. ¿Quieres verlos?", count)
+}
+
+func heldKeys() *telegram.Keyboard {
+	return &telegram.Keyboard{Rows: [][]telegram.Button{{
+		{Text: "Sí", Data: buttonSendHeld, Style: "success"},
+		{Text: "No", Data: buttonDropHeld},
+	}}}
+}
+
+// sendHeld sends up to a round's worth; the rest is asked about again.
+func (b *botState) sendHeld(ctx context.Context, chat string) (string, *telegram.Keyboard, error) {
+	if !watching.TryLock() {
+		return commands.ErrBusy.Error(), nil, nil
+	}
+	defer watching.Unlock()
+	user, ok := b.people.Get(chat)
+	if !ok {
+		return "", nil, users.ErrUnknown
+	}
+	seen, err := watch.LoadSeen(userDir(b.cfg, chat))
+	if err != nil {
+		return "", nil, err
+	}
+	searches, _ := watched(user, "")
+	var notify watch.Notifier
+	if b.bot != nil {
+		notify = &messenger{bot: b.bot.To(chat)}
+	}
+	opt := watch.Options{MaxAlerts: b.cfg.WatchMaxAlerts, MutedSeller: mutedSeller(b.people, chat)}
+	catalogue := watch.NewCatalogue(newClient(b.cfg), b.cfg.WatchMinPause, b.cfg.WatchMaxPause)
+	res := watch.SendQueue(ctx, catalogue, seen, searches, notify, opt, b.log)
+	if len(res.Failures) > 0 {
+		return "", nil, fmt.Errorf("%s", res.Failures[0].Error)
+	}
+	if len(res.New) == 0 {
+		return "Ya no queda ninguno", &telegram.Keyboard{Rows: [][]telegram.Button{{telegram.Off("Ya no queda ninguno")}}}, nil
+	}
+	done := fmt.Sprintf("✅ %d enviados", len(res.New))
+	if len(res.New) == 1 {
+		done = "✅ 1 enviado"
+	}
+	return "", &telegram.Keyboard{Rows: [][]telegram.Button{{telegram.Off(done)}}}, nil
+}
+
+func (b *botState) dropHeld(chat string) (string, *telegram.Keyboard, error) {
+	user, ok := b.people.Get(chat)
+	if !ok {
+		return "", nil, users.ErrUnknown
+	}
+	if !watching.TryLock() {
+		return commands.ErrBusy.Error(), nil, nil
+	}
+	defer watching.Unlock()
+	seen, err := watch.LoadSeen(userDir(b.cfg, chat))
+	if err != nil {
+		return "", nil, err
+	}
+	var searches []watch.Search
+	for _, search := range user.Searches {
+		searches = append(searches, watch.Search{ID: search.ID})
+	}
+	if _, err := watch.DropQueue(seen, searches); err != nil {
+		return "", nil, err
+	}
+	return "", &telegram.Keyboard{Rows: [][]telegram.Button{{telegram.Off("Vale, no te los mando")}}}, nil
 }
 
 func (b *botState) sent(ctx context.Context, chat, id string) (string, *telegram.Keyboard, error) {
