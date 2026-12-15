@@ -38,7 +38,75 @@ func newBot(t *testing.T) *botState {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &botState{cfg: cfg, people: people, log: log}
+	b := &botState{cfg: cfg, people: people, log: log}
+	fakes[b] = newFakeTelegram(t, b)
+	return b
+}
+
+type call struct {
+	method string
+	form   url.Values
+}
+
+// fakeTelegram answers every Bot API call and keeps them, numbering sent messages from 1000.
+type fakeTelegram struct {
+	mu    sync.Mutex
+	calls []call
+	next  int64
+	// gone is a message id whose edits fail as if it had been deleted.
+	gone int64
+}
+
+var fakes = map[*botState]*fakeTelegram{}
+
+func newFakeTelegram(t *testing.T, b *botState) *fakeTelegram {
+	t.Helper()
+	fake := &fakeTelegram{next: 1000}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		method := r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:]
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		fake.calls = append(fake.calls, call{method, r.PostForm})
+		if method == "editMessageText" && r.PostForm.Get("message_id") == fmt.Sprint(fake.gone) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"ok":false,"description":"Bad Request: message to edit not found"}`))
+			return
+		}
+		fake.next++
+		_, _ = fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d}}`, fake.next)
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { delete(fakes, b) })
+	b.bot = telegram.New("token", ownerChat)
+	b.bot.APIURL = srv.URL + "/bot"
+	return fake
+}
+
+// shown is the text of the last panel sent or edited.
+func shown(b *botState) string {
+	fake := fakes[b]
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	for i := len(fake.calls) - 1; i >= 0; i-- {
+		if m := fake.calls[i].method; m == "sendMessage" || m == "editMessageText" {
+			return fake.calls[i].form.Get("text")
+		}
+	}
+	return ""
+}
+
+func calls(b *botState, method string) []url.Values {
+	fake := fakes[b]
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	var forms []url.Values
+	for _, c := range fake.calls {
+		if c.method == method {
+			forms = append(forms, c.form)
+		}
+	}
+	return forms
 }
 
 func friend() commands.Request {
@@ -77,12 +145,11 @@ func TestAPastedAddressBecomesASearch(t *testing.T) {
 	b := newBot(t)
 	ctx := context.Background()
 
-	reply, err := b.onText(ctx, commands.Request{Chat: telegram.Chat{ID: 100}, Args: "mira " + motos + " la moto"})
-	if err != nil {
+	if _, err := b.onText(ctx, commands.Request{Chat: telegram.Chat{ID: 100}, Args: "mira " + motos + " la moto"}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(reply.Text, "Guardada") || !strings.Contains(reply.Text, "toda España") {
-		t.Fatalf("the answer was %q", reply.Text)
+	if text := shown(b); !strings.Contains(text, "Guardada") || !strings.Contains(text, "toda España") {
+		t.Fatalf("the answer was %q", text)
 	}
 	user, _ := b.people.Get(ownerChat)
 	if len(user.Searches) != 1 || user.Searches[0].Name != "mira la moto" {
@@ -92,12 +159,11 @@ func TestAPastedAddressBecomesASearch(t *testing.T) {
 
 func TestAWrittenSearchIsSaved(t *testing.T) {
 	b := newBot(t)
-	reply, err := b.onText(context.Background(), commands.Request{Chat: telegram.Chat{ID: 100}, Args: "bici 100-300"})
-	if err != nil {
+	if _, err := b.onText(context.Background(), commands.Request{Chat: telegram.Chat{ID: 100}, Args: "bici 100-300"}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(reply.Text, "Guardada") || !strings.Contains(reply.Text, "de 100 a 300") {
-		t.Fatalf("the answer was %q", reply.Text)
+	if text := shown(b); !strings.Contains(text, "Guardada") || !strings.Contains(text, "de 100 a 300") {
+		t.Fatalf("the answer was %q", text)
 	}
 	user, _ := b.people.Get(ownerChat)
 	if len(user.Searches) != 1 || user.Searches[0].Name != "bici" {
@@ -109,7 +175,7 @@ func TestSmallTalkIsNoSearch(t *testing.T) {
 	b := newBot(t)
 	for _, text := range []string{"hola", "Gracias!!", "jajaja", "👍", "buenas noches"} {
 		reply, _ := b.onText(context.Background(), commands.Request{Chat: telegram.Chat{ID: 100}, Args: text})
-		if strings.Contains(reply.Text, "Guardada") || reply.Keys != nil {
+		if user, _ := b.people.Get(ownerChat); len(user.Searches) != 0 || reply.Text == "" {
 			t.Errorf("%q was taken as a search: %q", text, reply.Text)
 		}
 	}
@@ -129,12 +195,11 @@ func TestALocationNarrowsTheLatestSearch(t *testing.T) {
 	_, _ = addSearch(ctx, b.cfg, b.people, ownerChat, "bici a 10 km", "")
 	before, _ := b.people.Get(ownerChat)
 
-	reply, err := b.onText(ctx, commands.Request{Chat: owner, Location: &telegram.Location{Latitude: 41.38, Longitude: 2.17}})
-	if err != nil {
+	if _, err := b.onText(ctx, commands.Request{Chat: owner, Location: &telegram.Location{Latitude: 41.38, Longitude: 2.17}}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(reply.Text, "hasta 10 km") {
-		t.Fatalf("the answer was %q", reply.Text)
+	if text := shown(b); !strings.Contains(text, "a 10 km") {
+		t.Fatalf("the answer was %q", text)
 	}
 	after, _ := b.people.Get(ownerChat)
 	if after.Searches[0] != before.Searches[0] {
@@ -171,15 +236,16 @@ func TestDeletingAsksFirst(t *testing.T) {
 	ctx := context.Background()
 	search, _ := addSearch(context.Background(), b.cfg, b.people, ownerChat, motos, "Motos")
 
-	_, keys, _ := b.onButton(ctx, ownerChat, buttonAskDelete+search.ID)
+	_, _, _ = b.onPress(ctx, pressOn(nil, buttonPanel+viewAskDrop+search.ID))
 	if _, err := b.people.Search(ownerChat, search.ID); err != nil {
 		t.Fatal("the bin deleted without asking")
 	}
-	if keys == nil || len(keys.Rows) != 1 || keys.Rows[0][0].Data != buttonDelete+search.ID {
-		t.Fatalf("the question was drawn as %+v", keys)
+	edits := calls(b, "editMessageText")
+	if len(edits) != 1 || !strings.Contains(edits[0].Get("reply_markup"), buttonPanel+viewDrop+search.ID) {
+		t.Fatalf("the question was drawn as %v", edits)
 	}
 
-	_, _, _ = b.onButton(ctx, ownerChat, buttonDelete+search.ID)
+	_, _, _ = b.onPress(ctx, pressOn(nil, buttonPanel+viewDrop+search.ID))
 	if _, err := b.people.Search(ownerChat, search.ID); err == nil {
 		t.Fatal("the search survived its confirmed deletion")
 	}
@@ -228,7 +294,7 @@ func TestThePencilRenames(t *testing.T) {
 	me := commands.Request{Chat: telegram.Chat{ID: 100}}
 	search, _ := addSearch(context.Background(), b.cfg, b.people, ownerChat, motos, "Motos")
 
-	if _, _, err := b.onButton(ctx, ownerChat, buttonRename+search.ID); err != nil {
+	if _, _, err := b.onPress(ctx, pressOn(nil, buttonPanel+viewRename+search.ID)); err != nil {
 		t.Fatal(err)
 	}
 	me.Args = "  las   motos  "
@@ -305,17 +371,17 @@ func TestCheckReadsTheSearchPicked(t *testing.T) {
 	_, _ = addSearch(context.Background(), b.cfg, b.people, ownerChat, "https://es.wallapop.com/search?keywords=bici", "")
 	_, _ = b.people.SetMuted(ownerChat, kallax.ID, true)
 
-	_, keys, err := b.onButton(ctx, ownerChat, buttonCheck+kallax.ID)
-	if err != nil {
+	if _, _, err := b.onPress(ctx, pressOn(nil, buttonPanel+viewRun+kallax.ID)); err != nil {
 		t.Fatal(err)
 	}
 	if got := asked(); len(got) != 1 || got[0] != "kallax" {
 		t.Fatalf("asked %v, expected kallax alone", got)
 	}
-	if keys == nil || !strings.Contains(keys.Rows[0][0].Text, "kallax: 0 mirados") {
-		t.Fatalf("the receipt was %+v", keys)
+	if text := shown(b); !strings.Contains(text, "kallax: 0 mirados") {
+		t.Fatalf("the receipt was %q", text)
 	}
 
+	// The legacy button of a message sent before the panel still runs every search.
 	_, _, _ = b.onButton(ctx, ownerChat, buttonCheck)
 	if got := asked(); len(got) != 2 || got[1] != "bici" {
 		t.Fatalf("asked %v, expected bici after kallax", got)
@@ -326,32 +392,29 @@ func TestCheckOffersEverySearchAndAll(t *testing.T) {
 	b := newBot(t)
 	_, _ = addSearch(context.Background(), b.cfg, b.people, ownerChat, "https://es.wallapop.com/search?keywords=kallax", "")
 	_, _ = addSearch(context.Background(), b.cfg, b.people, ownerChat, "https://es.wallapop.com/search?keywords=bici", "")
-	user, _ := b.people.Get(ownerChat)
-	keys := checkKeys(user)
-	if len(keys.Rows) != 3 || keys.Rows[2][0].Data != buttonCheck {
+	keys := b.checkPanel(ownerChat).keys
+	if len(keys.Rows) != 4 || keys.Rows[2][0].Data != buttonPanel+viewRun || keys.Rows[3][0].Data != buttonPanel+viewHome {
 		t.Fatalf("the choice was drawn as %+v", keys.Rows)
 	}
 }
 
-func TestTheSearchesSayWhenTheyWereLastRead(t *testing.T) {
-	user := users.User{Searches: []users.Search{{ID: "a", Name: "kallax"}}}
-	now := time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC)
-
-	if text := searchesText(user, watch.Result{}, now); strings.Contains(text, "Última revisión") {
-		t.Fatalf("a bot that never ran claims a round: %q", text)
+func TestTheListSaysWhenTheLastRoundFailed(t *testing.T) {
+	b := newBot(t)
+	_, _ = addSearch(context.Background(), b.cfg, b.people, ownerChat, "https://es.wallapop.com/search?keywords=kallax", "")
+	if text := b.listPanel(ownerChat, "").text; strings.Contains(text, "errores") {
+		t.Fatalf("a bot that never ran claims errors: %q", text)
 	}
-	last := watch.Result{StartedAt: now.Add(-5 * time.Minute), Duration: time.Minute}
-	if text := searchesText(user, last, now); !strings.Contains(text, "hace 4 min") {
-		t.Fatalf("the last round is not told: %q", text)
+	failed := watch.Result{StartedAt: time.Now(), Failures: []watch.Failure{{Search: "kallax", Error: "403"}}}
+	if err := watch.SaveResult(b.cfg.DataDir, failed); err != nil {
+		t.Fatal(err)
 	}
-	last.Failures = []watch.Failure{{Search: "kallax", Error: "403"}}
-	if text := searchesText(user, last, now); !strings.Contains(text, "con errores") {
+	if text := b.listPanel(ownerChat, "").text; !strings.Contains(text, "tuvo errores") {
 		t.Fatalf("a failed round looks clean: %q", text)
 	}
 }
 
 func TestTheSignatureLinksTheBotTheRepoAndTheAuthor(t *testing.T) {
-	want := `<a href="https://t.me/WuallaBot">wallabot</a> <a href="https://github.com/PlatanosVerdes/wallabot">v2026.10.18.1</a> · hecho por <a href="https://github.com/PlatanosVerdes">@PlatanosVerdes</a>`
+	want := `<a href="https://t.me/WuallaBot">wallabot</a> <a href="https://github.com/PlatanosVerdes/wallabot">v2026.10.18.1</a> - hecho por <a href="https://github.com/PlatanosVerdes">@PlatanosVerdes</a>`
 	if got := signature("v2026.10.18.1"); got != want {
 		t.Errorf("got %s", got)
 	}
@@ -404,8 +467,8 @@ func TestASellerIsSilencedForAWhile(t *testing.T) {
 		t.Fatalf("muted %v", user.MutedSellers)
 	}
 
-	if keys := searchKeys(user, "WuallaBot"); !strings.Contains(keys.Rows[len(keys.Rows)-1][0].Text, "1 vendedor") {
-		t.Fatalf("/busquedas does not offer to undo it: %+v", keys.Rows)
+	if keys := b.listPanel(ownerChat, "").keys; !strings.Contains(keys.Rows[len(keys.Rows)-2][0].Text, "silenciados (1)") {
+		t.Fatalf("the list does not lead to the sellers: %+v", keys.Rows)
 	}
 	_, _, _ = b.onPress(ctx, commands.Press{Chat: ownerChat, Data: buttonUnmuteSellers})
 	if user, _ := b.people.Get(ownerChat); user.MutedSellerCount(time.Now()) != 0 {
@@ -518,48 +581,109 @@ func TestHeldListingsWaitForAYes(t *testing.T) {
 	}
 }
 
-func TestTheMenuCountsAndRunsTheCommands(t *testing.T) {
+func TestTheMenuCountsTheActiveSearches(t *testing.T) {
 	b := newBot(t)
 	ctx := context.Background()
-	var sent []url.Values
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = r.ParseForm()
-		sent = append(sent, r.PostForm)
-		_, _ = w.Write([]byte(`{"ok":true}`))
-	}))
-	t.Cleanup(srv.Close)
-	b.bot = telegram.New("token", ownerChat)
-	b.bot.APIURL = srv.URL + "/bot"
-
+	if text := b.homePanel(ownerChat, "").text; !strings.Contains(text, "Aún no tienes") {
+		t.Fatalf("an empty menu says %q", text)
+	}
 	_, _ = b.onText(ctx, commands.Request{Chat: telegram.Chat{ID: 100}, Args: "bici 100-300"})
+	if text := b.homePanel(ownerChat, "").text; !strings.Contains(text, "1 búsqueda activa") {
+		t.Fatalf("the menu says %q", text)
+	}
 	_, _ = b.onText(ctx, commands.Request{Chat: telegram.Chat{ID: 100}, Args: "kallax"})
 	user, _ := b.people.Get(ownerChat)
 	_, _ = b.people.SetMuted(ownerChat, user.Searches[1].ID, true)
-	_ = b.people.MuteSeller(ownerChat, "xzo8d9lo5769", time.Now().Add(24*time.Hour), time.Now())
+	home := b.homePanel(ownerChat, "")
+	if !strings.Contains(home.text, "1 de 2 búsquedas activas") || len(home.keys.Rows) != 3 {
+		t.Fatalf("the menu is %q with %+v", home.text, home.keys.Rows)
+	}
+}
 
-	menu := b.menu(ownerChat)
-	for _, want := range []string{"1 búsqueda activa", "🔕 1 silenciada", "🤫 1 vendedor silenciado"} {
-		if !strings.Contains(menu.Text, want) {
-			t.Fatalf("the menu says %q, missing %q", menu.Text, want)
+// Browsing edits the one panel; a command deletes it and the command, and sends it again below.
+func TestThePanelIsOneMessage(t *testing.T) {
+	b := newBot(t)
+	ctx := context.Background()
+	search, _ := addSearch(ctx, b.cfg, b.people, ownerChat, motos, "Motos")
+	run := func(name string, message int64) {
+		for _, cmd := range b.commands(&commands.Listener{}) {
+			if cmd.Name == name {
+				if _, err := cmd.Run(ctx, commands.Request{Chat: telegram.Chat{ID: 100}, MessageID: message}); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}
 	}
-	if strings.Contains(menu.Text, "·") || len(menu.Keys.Rows) != 3 {
-		t.Fatalf("the menu is %q with %+v", menu.Text, menu.Keys.Rows)
+
+	run("menu", 50)
+	user, _ := b.people.Get(ownerChat)
+	first := user.Panel
+	if first == 0 || len(calls(b, "sendMessage")) != 1 || len(calls(b, "deleteMessage")) != 1 {
+		t.Fatalf("/menu sent %d, deleted %d, panel %d", len(calls(b, "sendMessage")), len(calls(b, "deleteMessage")), first)
 	}
 
-	if _, _, err := b.onButton(ctx, ownerChat, buttonMenu+"busquedas"); err != nil {
-		t.Fatal(err)
+	press := func(view string) {
+		user, _ := b.people.Get(ownerChat)
+		if _, _, err := b.onPress(ctx, commands.Press{Chat: ownerChat, Data: buttonPanel + view,
+			Message: &telegram.Message{MessageID: user.Panel}}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if len(sent) != 1 || !strings.Contains(sent[0].Get("text"), "Tus búsquedas") {
-		t.Fatalf("📋 sent %v", sent)
+	press(viewList)
+	press(viewSearch + search.ID)
+	press(viewSent + search.ID)
+	press(viewSearch + search.ID)
+	edits := calls(b, "editMessageText")
+	if len(edits) != 4 || len(calls(b, "sendMessage")) != 1 {
+		t.Fatalf("browsing edited %d and sent %d", len(edits), len(calls(b, "sendMessage")))
+	}
+	for _, edit := range edits {
+		if edit.Get("message_id") != fmt.Sprint(first) {
+			t.Fatalf("an edit went to message %s", edit.Get("message_id"))
+		}
+	}
+	if !strings.Contains(shown(b), "<b>Motos</b>") || !strings.Contains(shown(b), "toda España") {
+		t.Fatalf("the search panel says %q", shown(b))
+	}
+
+	run("busquedas", 51)
+	deleted := calls(b, "deleteMessage")
+	if len(deleted) != 3 || deleted[1].Get("message_id") != "51" || deleted[2].Get("message_id") != fmt.Sprint(first) {
+		t.Fatalf("deleted %v", deleted)
+	}
+	if user, _ := b.people.Get(ownerChat); user.Panel == first {
+		t.Fatal("the panel id was not replaced")
+	}
+
+	// A panel Telegram no longer edits is sent again instead.
+	user, _ = b.people.Get(ownerChat)
+	fakes[b].gone = user.Panel
+	press(viewHome)
+	if after, _ := b.people.Get(ownerChat); after.Panel == user.Panel || len(calls(b, "sendMessage")) != 3 {
+		t.Fatalf("a gone panel was not replaced: %d", after.Panel)
+	}
+}
+
+func TestOldButtonsOpenThePanel(t *testing.T) {
+	b := newBot(t)
+	ctx := context.Background()
+	search, _ := addSearch(ctx, b.cfg, b.people, ownerChat, motos, "Motos")
+	_, _, _ = b.onPress(ctx, pressOn(nil, buttonMenu+"busquedas"))
+	if !strings.Contains(shown(b), "Tus búsquedas") {
+		t.Fatalf("📋 showed %q", shown(b))
+	}
+	_, _, _ = b.onPress(ctx, pressOn(nil, buttonToggle+search.ID))
+	edits := calls(b, "editMessageText")
+	if got, _ := b.people.Search(ownerChat, search.ID); !got.Muted || !strings.Contains(edits[len(edits)-1].Get("reply_markup"), "🔔 Activar") {
+		t.Fatalf("the old bell left %+v showing %v", got, edits[len(edits)-1])
 	}
 }
 
 func TestSilencedSellersAreListedByWhatTheySell(t *testing.T) {
 	b := newBot(t)
 	now := time.Now()
-	if reply := b.sellers(ownerChat, now); !strings.Contains(reply.Text, "No tienes") {
-		t.Fatalf("with none it said %q", reply.Text)
+	if p := b.sellersPanel(ownerChat, now); !strings.Contains(p.text, "No tienes") {
+		t.Fatalf("with none it said %q", p.text)
 	}
 
 	item := spamListing()
@@ -570,15 +694,15 @@ func TestSilencedSellersAreListedByWhatTheySell(t *testing.T) {
 	_ = b.people.MuteSeller(ownerChat, item.UserID, now.Add(30*time.Hour), now)
 	_ = b.people.MuteSeller(ownerChat, "other", time.Time{}, now)
 
-	reply := b.sellers(ownerChat, now)
-	if len(reply.Keys.Rows) != 3 || !strings.Contains(reply.Keys.Rows[1][0].Text, "30 h: Escape Mivv") ||
-		!strings.Contains(reply.Keys.Rows[0][0].Text, "siempre: Vendedor other") {
-		t.Fatalf("the list is %+v", reply.Keys.Rows)
+	list := b.sellersPanel(ownerChat, now).keys
+	if len(list.Rows) != 4 || !strings.Contains(list.Rows[1][0].Text, "30 h: Escape Mivv") ||
+		!strings.Contains(list.Rows[0][0].Text, "siempre: Vendedor other") || list.Rows[3][0].Data != buttonPanel+viewHome {
+		t.Fatalf("the list is %+v", list.Rows)
 	}
 
 	ctx := context.Background()
-	notice, on, _ := b.onPress(ctx, pressOn(reply.Keys, buttonUnmuteSeller+item.UserID))
-	if len(on.Rows) != 3 || !strings.Contains(on.Rows[1][0].Text, "Avisando: Escape Mivv") || !strings.Contains(notice, "Vuelvo") {
+	notice, on, _ := b.onPress(ctx, pressOn(list, buttonUnmuteSeller+item.UserID))
+	if len(on.Rows) != 4 || !strings.Contains(on.Rows[1][0].Text, "Avisando: Escape Mivv") || !strings.Contains(notice, "Vuelvo") {
 		t.Fatalf("after the unmute %q %+v", notice, on.Rows)
 	}
 	if user, _ := b.people.Get(ownerChat); user.SellerMuted(item.UserID, now) {
@@ -596,7 +720,7 @@ func TestSilencedSellersAreListedByWhatTheySell(t *testing.T) {
 	}
 
 	_, all, _ := b.onPress(ctx, pressOn(off, buttonUnmuteSellers))
-	if len(all.Rows) != 2 || !strings.Contains(all.Rows[0][0].Text, "Avisando") || !strings.Contains(all.Rows[1][0].Text, "Avisando") {
+	if len(all.Rows) != 3 || all.Rows[2][0].Data != buttonPanel+viewHome || !strings.Contains(all.Rows[0][0].Text, "Avisando") || !strings.Contains(all.Rows[1][0].Text, "Avisando") {
 		t.Fatalf("after Quitar todos %+v", all.Rows)
 	}
 	if !strings.HasSuffix(all.Rows[0][0].Data, ":0") {
@@ -623,12 +747,10 @@ func TestEachSearchHasItsNameOnARow(t *testing.T) {
 	b := newBot(t)
 	_, _ = b.onText(context.Background(), commands.Request{Chat: telegram.Chat{ID: 100}, Args: "mitsubishi outlander turbo 2004"})
 	user, _ := b.people.Get(ownerChat)
-	keys := searchKeys(user, "WuallaBot")
-	if len(keys.Rows) != 2 || keys.Rows[0][0].Text != "🔎 mitsubishi outlander turbo 2004" || keys.Rows[0][0].URL == "" {
-		t.Fatalf("the name row is %+v", keys.Rows)
-	}
-	if row := keys.Rows[1]; len(row) != 5 || row[0].Data != buttonToggle+user.Searches[0].ID || row[2].Text != "📤" {
-		t.Fatalf("the action row is %+v", row)
+	keys := b.listPanel(ownerChat, "").keys
+	if len(keys.Rows) != 2 || keys.Rows[0][0].Text != "🔎 mitsubishi outlander turbo 2004" ||
+		keys.Rows[0][0].Data != buttonPanel+viewSearch+user.Searches[0].ID {
+		t.Fatalf("the list is %+v", keys.Rows)
 	}
 }
 
@@ -639,7 +761,8 @@ func TestASharedSearchIsCopiedByWhoeverOpensTheLink(t *testing.T) {
 	owner, _ := b.people.Get(ownerChat)
 	search := owner.Searches[0]
 
-	share, err := url.Parse(searchKeys(owner, "WuallaBot").Rows[1][2].URL)
+	b.cfg.BotName = "WuallaBot"
+	share, err := url.Parse(b.searchPanel(ownerChat, search.ID, "").keys.Rows[1][1].URL)
 	if err != nil || share.Host != "t.me" || share.Path != "/share/url" ||
 		share.Query().Get("url") != "https://t.me/WuallaBot?start=s_"+search.ID {
 		t.Fatalf("the share link is %v", share)
@@ -649,20 +772,20 @@ func TestASharedSearchIsCopiedByWhoeverOpensTheLink(t *testing.T) {
 	}
 
 	// A stranger joins through the link and gets the search, not the owner's other data.
-	reply, err := b.start(ctx, commands.Request{Chat: telegram.Chat{ID: 200, FirstName: "Ana"}, Args: "s_" + search.ID})
-	if err != nil || !strings.Contains(reply.Text, "compartido") {
-		t.Fatalf("the friend got %q, %v", reply.Text, err)
+	if _, err := b.start(ctx, commands.Request{Chat: telegram.Chat{ID: 200, FirstName: "Ana"}, Args: "s_" + search.ID}); err != nil || !strings.Contains(shown(b), "compartido") {
+		t.Fatalf("the friend got %q, %v", shown(b), err)
 	}
 	ana, _ := b.people.Get(friendChat)
 	if len(ana.Searches) != 1 || ana.Searches[0].Query != search.Query || ana.Searches[0].ID == search.ID {
 		t.Fatalf("the friend has %+v", ana.Searches)
 	}
 
-	if _, err := b.start(ctx, commands.Request{Chat: telegram.Chat{ID: 200}, Args: "s_" + search.ID}); err == nil {
-		t.Fatal("the same search was added twice")
+	_, _ = b.start(ctx, commands.Request{Chat: telegram.Chat{ID: 200}, Args: "s_" + search.ID})
+	if ana, _ := b.people.Get(friendChat); len(ana.Searches) != 1 || !strings.Contains(shown(b), "Ya tienes esa búsqueda") {
+		t.Fatalf("opening the link twice gave %d searches and %q", len(ana.Searches), shown(b))
 	}
-	reply, _ = b.start(ctx, commands.Request{Chat: telegram.Chat{ID: 200}, Args: "s_gone"})
-	if !strings.Contains(reply.Text, "ya no existe") {
-		t.Fatalf("a dead link said %q", reply.Text)
+	_, _ = b.start(ctx, commands.Request{Chat: telegram.Chat{ID: 200}, Args: "s_gone"})
+	if !strings.Contains(shown(b), "ya no existe") {
+		t.Fatalf("a dead link said %q", shown(b))
 	}
 }

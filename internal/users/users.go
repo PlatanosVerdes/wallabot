@@ -30,6 +30,8 @@ type User struct {
 	Searches []Search  `json:"searches,omitempty"`
 	// MutedSellers maps a Wallapop user id to when the silence ends; zero is for good.
 	MutedSellers map[string]time.Time `json:"muted_sellers,omitempty"`
+	// Panel is the bot's one menu message in the chat, kept across restarts so a new one replaces it.
+	Panel int64 `json:"panel,omitempty"`
 }
 
 func (u User) SellerMuted(seller string, now time.Time) bool {
@@ -349,6 +351,23 @@ func (s *Store) MuteSeller(chat, seller string, until, now time.Time) error {
 		user.MutedSellers = map[string]time.Time{}
 	}
 	user.MutedSellers[seller] = until
+	return s.save()
+}
+
+func (s *Store) SetPanel(chat string, id int64) error {
+	if err := s.lock(); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	defer s.mu.Unlock()
+	user, ok := s.users[chat]
+	if !ok {
+		return ErrUnknown
+	}
+	if user.Panel == id {
+		return nil
+	}
+	user.Panel = id
 	return s.save()
 }
 

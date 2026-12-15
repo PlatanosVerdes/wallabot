@@ -8,9 +8,9 @@
    | Written | Searches |
    | :--- | :--- |
    | `iphone 13` | "iphone 13", all of Spain |
-   | `kallax hasta 40` · `máx 40` · `menos de 40` | up to 40 € |
-   | `moto desde 1.500` · `más de 1500` | from 1500 € |
-   | `bici 100-300` · `entre 100 y 300` | 100 to 300 € |
+   | `kallax hasta 40`, `máx 40`, `menos de 40` | up to 40 € |
+   | `moto desde 1.500`, `más de 1500` | from 1500 € |
+   | `bici 100-300`, `entre 100 y 300` | 100 to 300 € |
    | `sofá en Sant Cugat` | 30 km around Sant Cugat |
    | `sofá en Sant Cugat a 10 km` | 10 km around Sant Cugat |
 
@@ -23,11 +23,13 @@ For filters the text cannot say (category, condition, brand and model), make the
 
 📤 opens Telegram's share sheet with a link to the bot. Whoever opens it and presses Iniciar gets a copy of the search (its filters and name, nothing else of yours) and joins the bot if they were not in it.
 
+The menu is a single message that changes in place as you move around it (‹ Volver, ‹ Menú), so browsing adds nothing to the chat. A command, or anything you write, deletes your message and the old menu and shows the menu again at the bottom. Listing alerts stay as normal messages.
+
 | Command | What it does |
 | :--- | :--- |
-| `/menu` | How many searches and sellers are active or silenced, and a button for each command below; `/start` shows it too |
+| `/menu` | How many searches are active, and buttons for the rest; `/start` shows it too |
 | `/nueva <search>` | Same as writing it, or pasting the address |
-| `/busquedas` | Your searches, each name opening it on Wallapop: 🔔 silence, 📋 the listings it sent you, 📤 share, ✏️ rename, 🗑 delete, and when the last round ended |
+| `/busquedas` | One button per search (🔕 when silenced). Opening one shows where and for how much, how many listings it sent, and: open on Wallapop, 🔕 silence or 🔔 activate, 📋 the latest listings, 📤 share, ✏️ rename, 🗑 delete |
 | `/ahora` | Check one search, or all, right now |
 | `/vendedores` | The silenced sellers, named by their last listing, with the time left; each is a switch between 🤫 silenced and 🔔 avisando, and pressing it again puts back the silence it had |
 | `/baja` | Leave and delete your searches |
