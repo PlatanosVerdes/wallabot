@@ -221,6 +221,19 @@ func (s *Seen) Queue(searchIDs map[string]bool) []Record {
 	return queue
 }
 
+// LastTitles maps each seller to the title of the last listing seen from them.
+func (s *Seen) LastTitles() map[string]string {
+	titles := map[string]string{}
+	last := map[string]time.Time{}
+	for _, rec := range s.Records {
+		if rec.UserID == "" || rec.FirstSeen.Before(last[rec.UserID]) {
+			continue
+		}
+		titles[rec.UserID], last[rec.UserID] = rec.Title, rec.FirstSeen
+	}
+	return titles
+}
+
 func (s *Seen) Find(id string) (Record, bool) {
 	i, ok := s.index[id]
 	if !ok {
