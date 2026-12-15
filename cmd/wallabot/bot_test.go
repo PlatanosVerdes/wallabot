@@ -404,7 +404,7 @@ func TestASellerIsSilencedForAWhile(t *testing.T) {
 		t.Fatalf("muted %v", user.MutedSellers)
 	}
 
-	if keys := searchKeys(user); !strings.Contains(keys.Rows[len(keys.Rows)-1][0].Text, "1 vendedor") {
+	if keys := searchKeys(user, "WuallaBot"); !strings.Contains(keys.Rows[len(keys.Rows)-1][0].Text, "1 vendedor") {
 		t.Fatalf("/busquedas does not offer to undo it: %+v", keys.Rows)
 	}
 	_, _, _ = b.onPress(ctx, commands.Press{Chat: ownerChat, Data: buttonUnmuteSellers})
@@ -576,9 +576,45 @@ func TestSilencedSellersAreListedByWhatTheySell(t *testing.T) {
 		t.Fatalf("the list is %+v", reply.Keys.Rows)
 	}
 
-	_, keys, _ := b.onButton(context.Background(), ownerChat, buttonUnmuteSeller+item.UserID)
-	if len(keys.Rows) != 1 || !strings.Contains(keys.Rows[0][0].Text, "other") {
-		t.Fatalf("after one unmute %+v", keys.Rows)
+	ctx := context.Background()
+	notice, on, _ := b.onPress(ctx, pressOn(reply.Keys, buttonUnmuteSeller+item.UserID))
+	if len(on.Rows) != 3 || !strings.Contains(on.Rows[1][0].Text, "Avisando: Escape Mivv") || !strings.Contains(notice, "Vuelvo") {
+		t.Fatalf("after the unmute %q %+v", notice, on.Rows)
+	}
+	if user, _ := b.people.Get(ownerChat); user.SellerMuted(item.UserID, now) {
+		t.Fatal("still muted")
+	}
+
+	// Pressed again, the switch puts back the silence it had.
+	notice, off, _ := b.onPress(ctx, pressOn(on, on.Rows[1][0].Data))
+	user, _ := b.people.Get(ownerChat)
+	if !user.SellerMuted(item.UserID, now.Add(29*time.Hour)) || user.SellerMuted(item.UserID, now.Add(31*time.Hour)) {
+		t.Fatalf("muted %v", user.MutedSellers)
+	}
+	if !strings.Contains(off.Rows[1][0].Text, "🤫") || !strings.Contains(notice, "Silenciado hasta") {
+		t.Fatalf("after the remute %q %+v", notice, off.Rows)
+	}
+
+	_, all, _ := b.onPress(ctx, pressOn(off, buttonUnmuteSellers))
+	if len(all.Rows) != 2 || !strings.Contains(all.Rows[0][0].Text, "Avisando") || !strings.Contains(all.Rows[1][0].Text, "Avisando") {
+		t.Fatalf("after Quitar todos %+v", all.Rows)
+	}
+	if !strings.HasSuffix(all.Rows[0][0].Data, ":0") {
+		t.Fatalf("the silence for good was not kept to put back: %s", all.Rows[0][0].Data)
+	}
+}
+
+func TestUntilSaysTheDay(t *testing.T) {
+	now := time.Date(2026, 12, 15, 16, 0, 0, 0, time.Local)
+	for until, want := range map[time.Time]string{
+		{}:                       "para siempre",
+		now.Add(2 * time.Hour):   "hasta las 18:00",
+		now.Add(22 * time.Hour):  "hasta mañana a las 14:00",
+		now.Add(170 * time.Hour): "hasta el 22/12 a las 18:00",
+	} {
+		if got := untilText(until, now); got != want {
+			t.Errorf("%v: %q, want %q", until, got, want)
+		}
 	}
 }
 
@@ -587,11 +623,43 @@ func TestEachSearchHasItsNameOnARow(t *testing.T) {
 	b := newBot(t)
 	_, _ = b.onText(context.Background(), commands.Request{Chat: telegram.Chat{ID: 100}, Args: "mitsubishi outlander turbo 2004"})
 	user, _ := b.people.Get(ownerChat)
-	keys := searchKeys(user)
+	keys := searchKeys(user, "WuallaBot")
 	if len(keys.Rows) != 2 || keys.Rows[0][0].Text != "🔎 mitsubishi outlander turbo 2004" || keys.Rows[0][0].URL == "" {
 		t.Fatalf("the name row is %+v", keys.Rows)
 	}
-	if row := keys.Rows[1]; len(row) != 4 || row[0].Data != buttonToggle+user.Searches[0].ID || row[1].Text != "📋 Últimos" {
+	if row := keys.Rows[1]; len(row) != 5 || row[0].Data != buttonToggle+user.Searches[0].ID || row[2].Text != "📤" {
 		t.Fatalf("the action row is %+v", row)
+	}
+}
+
+func TestASharedSearchIsCopiedByWhoeverOpensTheLink(t *testing.T) {
+	b := newBot(t)
+	ctx := context.Background()
+	_, _ = b.onText(ctx, commands.Request{Chat: telegram.Chat{ID: 100}, Args: "escape xsr 900 hasta 1000"})
+	owner, _ := b.people.Get(ownerChat)
+	search := owner.Searches[0]
+
+	share, err := url.Parse(searchKeys(owner, "WuallaBot").Rows[1][2].URL)
+	if err != nil || share.Host != "t.me" || share.Path != "/share/url" ||
+		share.Query().Get("url") != "https://t.me/WuallaBot?start=s_"+search.ID {
+		t.Fatalf("the share link is %v", share)
+	}
+
+	// A stranger joins through the link and gets the search, not the owner's other data.
+	reply, err := b.start(ctx, commands.Request{Chat: telegram.Chat{ID: 200, FirstName: "Ana"}, Args: "s_" + search.ID})
+	if err != nil || !strings.Contains(reply.Text, "compartido") {
+		t.Fatalf("the friend got %q, %v", reply.Text, err)
+	}
+	ana, _ := b.people.Get(friendChat)
+	if len(ana.Searches) != 1 || ana.Searches[0].Query != search.Query || ana.Searches[0].ID == search.ID {
+		t.Fatalf("the friend has %+v", ana.Searches)
+	}
+
+	if _, err := b.start(ctx, commands.Request{Chat: telegram.Chat{ID: 200}, Args: "s_" + search.ID}); err == nil {
+		t.Fatal("the same search was added twice")
+	}
+	reply, _ = b.start(ctx, commands.Request{Chat: telegram.Chat{ID: 200}, Args: "s_gone"})
+	if !strings.Contains(reply.Text, "ya no existe") {
+		t.Fatalf("a dead link said %q", reply.Text)
 	}
 }

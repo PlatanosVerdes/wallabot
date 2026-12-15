@@ -232,6 +232,18 @@ func (s *Store) Search(chat, id string) (Search, error) {
 	return Search{}, ErrNoSuchSearch
 }
 
+// FindSearch looks in every chat: a shared link names the search, not who owns it.
+func (s *Store) FindSearch(id string) (Search, bool) {
+	for _, user := range s.All() {
+		for _, search := range user.Searches {
+			if search.ID == id {
+				return search, true
+			}
+		}
+	}
+	return Search{}, false
+}
+
 func (s *Store) Delete(chat, id string) (Search, error) {
 	if err := s.lock(); err != nil {
 		s.mu.Unlock()
