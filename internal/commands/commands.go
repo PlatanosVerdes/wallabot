@@ -25,7 +25,9 @@ type Command struct {
 
 type Request struct {
 	Chat telegram.Chat
-	Args string
+	// MessageID is the person's message, which a panel deletes to keep the chat tidy.
+	MessageID int64
+	Args      string
 	// Location is set when a place was sent instead of text.
 	Location *telegram.Location
 }
@@ -138,7 +140,7 @@ func (l *Listener) handle(ctx context.Context, msg telegram.Message) {
 	chat := strconv.FormatInt(msg.Chat.ID, 10)
 	l.count(msg.Chat)
 	name, args := parse(msg.Text)
-	req := Request{Chat: msg.Chat, Args: args, Location: msg.Location}
+	req := Request{Chat: msg.Chat, MessageID: msg.MessageID, Args: args, Location: msg.Location}
 
 	// A slow bot is usually a command sent while the container was being replaced.
 	lag := time.Duration(0)

@@ -73,8 +73,14 @@ func (b *Bot) Photo(ctx context.Context, photo, caption string, keys *Keyboard) 
 }
 
 func (b *Bot) Text(ctx context.Context, text string, keys *Keyboard) error {
+	_, err := b.Send(ctx, text, keys)
+	return err
+}
+
+// Send answers the id of the message, so it can be edited or deleted later.
+func (b *Bot) Send(ctx context.Context, text string, keys *Keyboard) (int64, error) {
 	if !b.Enabled() {
-		return nil
+		return 0, nil
 	}
 	form := url.Values{
 		"chat_id":                  {b.Chat},
@@ -83,12 +89,69 @@ func (b *Bot) Text(ctx context.Context, text string, keys *Keyboard) error {
 		"disable_web_page_preview": {"true"},
 	}
 	if err := withKeys(form, keys); err != nil {
+		return 0, err
+	}
+	var sent struct {
+		Result struct {
+			MessageID int64 `json:"message_id"`
+		} `json:"result"`
+	}
+	if err := b.do(ctx, "sendMessage", form, &sent); err != nil {
+		return 0, err
+	}
+	return sent.Result.MessageID, nil
+}
+
+// ErrGone is a message that can no longer be edited or deleted: removed, or too old.
+var ErrGone = errors.New("telegram: the message is gone")
+
+// EditText rewrites a message in place; the same text and buttons again is not an error.
+func (b *Bot) EditText(ctx context.Context, messageID int64, text string, keys *Keyboard) error {
+	if !b.Enabled() || messageID == 0 {
+		return nil
+	}
+	form := url.Values{
+		"chat_id":                  {b.Chat},
+		"message_id":               {strconv.FormatInt(messageID, 10)},
+		"text":                     {text},
+		"parse_mode":               {"HTML"},
+		"disable_web_page_preview": {"true"},
+	}
+	if keys == nil {
+		keys = &Keyboard{}
+	}
+	if err := withKeys(form, keys); err != nil {
 		return err
 	}
-	return b.call(ctx, "sendMessage", form)
+	if form.Get("reply_markup") == "" {
+		form.Set("reply_markup", `{"inline_keyboard":[]}`)
+	}
+	err := b.call(ctx, "editMessageText", form)
+	switch {
+	case err == nil, strings.Contains(err.Error(), "message is not modified"):
+		return nil
+	case strings.Contains(err.Error(), "message to edit not found"), strings.Contains(err.Error(), "can't be edited"):
+		return fmt.Errorf("%w: %v", ErrGone, err)
+	}
+	return err
+}
+
+// Delete works on the bot's messages and, in a private chat, on the person's, for 48 hours.
+func (b *Bot) Delete(ctx context.Context, messageID int64) error {
+	if !b.Enabled() || messageID == 0 {
+		return nil
+	}
+	return b.call(ctx, "deleteMessage", url.Values{
+		"chat_id":    {b.Chat},
+		"message_id": {strconv.FormatInt(messageID, 10)},
+	})
 }
 
 func (b *Bot) call(ctx context.Context, method string, form url.Values) error {
+	return b.do(ctx, method, form, nil)
+}
+
+func (b *Bot) do(ctx context.Context, method string, form url.Values, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		b.APIURL+b.Token+"/"+method, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -101,12 +164,15 @@ func (b *Bot) call(ctx context.Context, method string, form url.Values) error {
 		return transportError(method, err)
 	}
 	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	if resp.StatusCode >= 400 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		// The token is in the URL, so the error never includes it.
 		return fmt.Errorf("telegram %s answered %d: %s", method, resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
-	return nil
+	if out == nil {
+		return nil
+	}
+	return json.Unmarshal(raw, out)
 }
 
 // transportError drops the *url.Error wrapper, whose message is the full URL and so the token.

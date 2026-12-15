@@ -2,11 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -99,15 +98,15 @@ func (b *botState) pendingRename(chat string) (string, bool) {
 	return r.search, ok && time.Since(r.asked) < renameWindow
 }
 
-func (b *botState) commands(listener *commands.Listener) []commands.Command {
+func (b *botState) commands(*commands.Listener) []commands.Command {
+	// panelCommand opens the menu on one view, replacing the panel and the command just written.
+	panelCommand := func(name, help string, view func(chat string) panel) commands.Command {
+		return commands.Command{Name: name, Help: help, Run: func(ctx context.Context, req commands.Request) (commands.Reply, error) {
+			return commands.Reply{}, b.fresh(ctx, req.ChatID(), req.MessageID, view(req.ChatID()))
+		}}
+	}
 	return []commands.Command{
-		{
-			Name: "menu",
-			Help: "Menú",
-			Run: func(_ context.Context, req commands.Request) (commands.Reply, error) {
-				return b.menu(req.ChatID()), nil
-			},
-		},
+		panelCommand("menu", "Menú", func(chat string) panel { return b.homePanel(chat, "") }),
 		{
 			Name: "start",
 			Help: "Empezar",
@@ -119,41 +118,28 @@ func (b *botState) commands(listener *commands.Listener) []commands.Command {
 			Help: "Guardar una búsqueda",
 			Run: func(ctx context.Context, req commands.Request) (commands.Reply, error) {
 				if strings.TrimSpace(req.Args) == "" {
-					return commands.Say("🔎 ¿Qué busco?\n\n<i>Por ejemplo: bici 100-300 en Sant Cugat</i>"), nil
+					return commands.Reply{}, b.fresh(ctx, req.ChatID(), req.MessageID, newPanel())
 				}
 				return b.onText(ctx, req)
 			},
 		},
-		{
-			Name: "busquedas",
-			Help: "Ver y editar tus búsquedas",
-			Run: func(_ context.Context, req commands.Request) (commands.Reply, error) {
-				user, _ := b.people.Get(req.ChatID())
-				return commands.Reply{Text: searchesText(user, b.lastRound(), time.Now()), Keys: searchKeys(user, b.cfg.BotName)}, nil
-			},
-		},
+		panelCommand("busquedas", "Ver y editar tus búsquedas", func(chat string) panel { return b.listPanel(chat, "") }),
 		{
 			Name: "ahora",
 			Help: "Buscar ahora",
 			Run: func(ctx context.Context, req commands.Request) (commands.Reply, error) {
-				user, _ := b.people.Get(req.ChatID())
-				switch len(user.Searches) {
-				case 0:
-					return commands.Say("🔎 <b>Aún no tienes búsquedas</b>\n\n" + howToAdd), nil
-				case 1:
-					text, err := b.check(ctx, req.ChatID(), user.Searches[0].ID)
-					return commands.Say(text), err
+				chat := req.ChatID()
+				if user, _ := b.people.Get(chat); len(user.Searches) == 1 {
+					if err := b.fresh(ctx, chat, req.MessageID, panel{text: "🔄 Buscando…"}); err != nil {
+						return commands.Reply{}, err
+					}
+					user, _ = b.people.Get(chat)
+					return commands.Reply{}, b.show(ctx, chat, user.Panel, b.runPanel(ctx, chat, user.Searches[0].ID))
 				}
-				return commands.Reply{Text: "🔎 ¿Qué busco?", Keys: checkKeys(user)}, nil
+				return commands.Reply{}, b.fresh(ctx, chat, req.MessageID, b.checkPanel(chat))
 			},
 		},
-		{
-			Name: "vendedores",
-			Help: "Vendedores silenciados",
-			Run: func(_ context.Context, req commands.Request) (commands.Reply, error) {
-				return b.sellers(req.ChatID(), time.Now()), nil
-			},
-		},
+		panelCommand("vendedores", "Vendedores silenciados", func(chat string) panel { return b.sellersPanel(chat, time.Now()) }),
 		{
 			Name: "baja",
 			Help: "Darte de baja",
@@ -167,14 +153,7 @@ func (b *botState) commands(listener *commands.Listener) []commands.Command {
 				}, nil
 			},
 		},
-		{
-			Name: "ayuda",
-			Help: "Cómo funciona",
-			Run: func(context.Context, commands.Request) (commands.Reply, error) {
-				return commands.Say(intro + "\n\n" + howToAdd + "\n\n" + commands.Help(listener.Commands) +
-					"\n\n" + signature(buildVersion)), nil
-			},
-		},
+		panelCommand("ayuda", "Cómo funciona", func(string) panel { return helpPanel() }),
 	}
 }
 
@@ -194,7 +173,7 @@ const (
 
 func signature(version string) string {
 	return `<a href="https://t.me/WuallaBot">wallabot</a> <a href="` + repo + `">` + telegram.Escape(version) +
-		`</a> · hecho por <a href="https://github.com/` + author + `">@` + author + "</a>"
+		`</a> - hecho por <a href="https://github.com/` + author + `">@` + author + "</a>"
 }
 
 const defaultRadiusKm = 30
@@ -202,14 +181,15 @@ const defaultRadiusKm = 30
 // start is the only command open to strangers.
 func (b *botState) start(ctx context.Context, req commands.Request) (commands.Reply, error) {
 	chat, name := req.ChatID(), req.Chat.Name()
+	shared, sharing := strings.CutPrefix(req.Args, sharePrefix)
 	if _, ok := b.people.Get(chat); ok {
 		if err := b.people.Rename(chat, name); err != nil {
 			return commands.Reply{}, err
 		}
-		if shared, ok := strings.CutPrefix(req.Args, sharePrefix); ok {
-			return b.addShared(chat, shared)
+		if sharing {
+			return commands.Reply{}, b.addShared(ctx, chat, req.MessageID, shared)
 		}
-		return b.menu(chat), nil
+		return commands.Reply{}, b.fresh(ctx, chat, req.MessageID, b.homePanel(chat, ""))
 	}
 
 	if len(b.people.All()) >= b.cfg.MaxUsers {
@@ -220,138 +200,32 @@ func (b *botState) start(ctx context.Context, req commands.Request) (commands.Re
 		return commands.Reply{}, err
 	}
 	b.log.Info("a chat joined", "chat", chat, "name", name)
-	if shared, ok := strings.CutPrefix(req.Args, sharePrefix); ok {
-		reply, err := b.addShared(chat, shared)
-		if err == nil && b.bot != nil {
-			_ = b.bot.To(chat).Text(ctx, "👋 ¡Hola! "+intro, nil)
-		}
-		return reply, err
+	if sharing {
+		return commands.Reply{}, b.addShared(ctx, chat, req.MessageID, shared)
 	}
-	return commands.Reply{
-		Text: "👋 ¡Hola! " + intro + "\n\n" + howToAdd + "\n\n" + signature(buildVersion),
-		Keys: menuKeys(),
-	}, nil
-}
-
-// menuItems are the commands the menu offers, in its order.
-var menuItems = []struct{ label, command string }{
-	{"➕ Nueva búsqueda", "nueva"},
-	{"📋 Mis búsquedas", "busquedas"},
-	{"🔄 Buscar ahora", "ahora"},
-	{"🤫 Vendedores", "vendedores"},
-	{"❓ Ayuda", "ayuda"},
-}
-
-func menuKeys() *telegram.Keyboard {
-	keys := &telegram.Keyboard{}
-	for i, item := range menuItems {
-		button := telegram.Button{Text: item.label, Data: buttonMenu + item.command}
-		if i%2 == 0 {
-			keys.Rows = append(keys.Rows, []telegram.Button{button})
-		} else {
-			keys.Rows[len(keys.Rows)-1] = append(keys.Rows[len(keys.Rows)-1], button)
-		}
-	}
-	return keys
+	return commands.Reply{}, b.fresh(ctx, chat, req.MessageID, b.homePanel(chat, "👋 ¡Hola! "+intro+"\n\n"+howToAdd))
 }
 
 // addShared copies a search somebody shared; only its query travels, never whose it was.
-func (b *botState) addShared(chat, id string) (commands.Reply, error) {
+func (b *botState) addShared(ctx context.Context, chat string, theirs int64, id string) error {
 	search, ok := b.people.FindSearch(id)
 	if !ok {
-		return commands.Say("Esa búsqueda ya no existe: quien te la pasó la ha borrado.\n\n" + howToAdd), nil
+		return b.fresh(ctx, chat, theirs, b.homePanel(chat, "Esa búsqueda ya no existe: quien te la pasó la ha borrado."))
 	}
 	added, err := b.people.Add(chat, search.Name, search.Place, search.Values(), b.cfg.MaxSearches, time.Now())
 	if err != nil {
-		return commands.Reply{}, err
+		return b.fresh(ctx, chat, theirs, b.failurePanel(chat, err))
 	}
 	b.log.Info("a shared search was added", "chat", chat, "search", added.Name)
-	return saved("✅ Te han compartido una búsqueda", added), nil
+	return b.fresh(ctx, chat, theirs, b.searchPanel(chat, added.ID, "✅ <b>Te han compartido una búsqueda</b>\nTe aviso de lo nuevo a partir de ahora."))
 }
 
-// shareURL opens Telegram's share sheet with a link that adds the search to whoever opens it.
-func shareURL(bot string, search users.Search) string {
-	link := "https://t.me/" + bot + "?start=" + sharePrefix + search.ID
-	text := "Te comparto mi búsqueda de Wallapop «" + search.Name + "». " +
-		"Abre el enlace, pulsa Iniciar y wallabot te avisará de cada anuncio nuevo."
-	// Telegram shows a "+" as a plus, so spaces go as %20.
-	return "https://t.me/share/url?url=" + url.QueryEscape(link) + "&text=" + strings.ReplaceAll(url.QueryEscape(text), "+", "%20")
-}
-
-func (b *botState) menu(chat string) commands.Reply {
-	user, _ := b.people.Get(chat)
-	active, silenced := 0, 0
-	for _, search := range user.Searches {
-		if search.Muted {
-			silenced++
-		} else {
-			active++
-		}
+// failurePanel tells a repeated search as the good news it is, and anything else as an error.
+func (b *botState) failurePanel(chat string, err error) panel {
+	if errors.Is(err, users.ErrAlreadyExists) {
+		return b.listPanel(chat, "✅ Ya tienes esa búsqueda")
 	}
-	var t strings.Builder
-	t.WriteString("🔎 <b>wallabot</b>")
-	switch {
-	case len(user.Searches) == 0:
-		t.WriteString("\nAún no tienes búsquedas")
-	case active == 1:
-		t.WriteString("\n1 búsqueda activa")
-	default:
-		fmt.Fprintf(&t, "\n%d búsquedas activas", active)
-	}
-	if silenced > 0 {
-		fmt.Fprintf(&t, "\n🔕 %d %s", silenced, plural(silenced, "silenciada", "silenciadas"))
-	}
-	if muted := user.MutedSellerCount(time.Now()); muted > 0 {
-		fmt.Fprintf(&t, "\n🤫 %s %s", sellers(muted), plural(muted, "silenciado", "silenciados"))
-	}
-	return commands.Reply{Text: t.String(), Keys: menuKeys()}
-}
-
-// runCommand answers a menu button as if its command had been written.
-func (b *botState) runCommand(ctx context.Context, chat, name string) (commands.Reply, error) {
-	id, err := strconv.ParseInt(chat, 10, 64)
-	if err != nil {
-		return commands.Reply{}, err
-	}
-	listener := &commands.Listener{}
-	listener.Commands = b.commands(listener)
-	for _, cmd := range listener.Commands {
-		if cmd.Name == name {
-			return cmd.Run(ctx, commands.Request{Chat: telegram.Chat{ID: id}})
-		}
-	}
-	return commands.Reply{}, nil
-}
-
-// sellers lists the silenced sellers by the last listing seen from each, since their ids say nothing.
-func (b *botState) sellers(chat string, now time.Time) commands.Reply {
-	user, _ := b.people.Get(chat)
-	var ids []string
-	for seller := range user.MutedSellers {
-		if user.SellerMuted(seller, now) {
-			ids = append(ids, seller)
-		}
-	}
-	if len(ids) == 0 {
-		return commands.Say("🤫 <b>No tienes vendedores silenciados</b>\n\n<i>Pulsa 🤫 Vendedor en un anuncio para dejar de ver lo suyo.</i>")
-	}
-	sort.Strings(ids)
-	titles := map[string]string{}
-	if seen, err := watch.LoadSeen(userDir(b.cfg, chat)); err == nil {
-		titles = seen.LastTitles()
-	}
-	keys := &telegram.Keyboard{}
-	for _, seller := range ids {
-		keys.Rows = append(keys.Rows, []telegram.Button{sellerToggle(seller, titles[seller], user.MutedSellers[seller], true, now)})
-	}
-	if len(ids) > 1 {
-		keys.Rows = append(keys.Rows, []telegram.Button{{Text: "🔔 Quitar todos", Data: buttonUnmuteSellers, Style: "primary"}})
-	}
-	return commands.Reply{
-		Text: fmt.Sprintf("🤫 <b>%s %s</b>\n<i>Pulsa uno para activarlo o silenciarlo</i>",
-			capitalize(sellers(len(ids))), plural(len(ids), "silenciado", "silenciados")),
-		Keys: keys,
-	}
+	return errorPanel(err)
 }
 
 // sellerToggle is one switch of /vendedores: pressed, it turns into the other state, so a slip is undone in place.
@@ -424,12 +298,14 @@ func (b *botState) allAvisando(press commands.Press, before users.User) *telegra
 	keys := &telegram.Keyboard{}
 	for _, row := range press.Message.ReplyMarkup.Rows {
 		if len(row) != 1 {
+			keys.Rows = append(keys.Rows, row)
 			continue
 		}
 		seller := toggleSeller(row[0].Data)
 		switch {
-		case seller == "":
+		case row[0].Data == buttonUnmuteSellers:
 			continue
+		case seller == "":
 		case strings.HasPrefix(row[0].Data, buttonUnmuteSeller):
 			until, ok := before.MutedSellers[seller]
 			if !ok {
@@ -488,10 +364,11 @@ func capitalize(s string) string {
 	return strings.ToUpper(string(r[0])) + string(r[1:])
 }
 
+// onText replaces the panel with the outcome and deletes what was written, so the chat stays tidy.
 func (b *botState) onText(ctx context.Context, req commands.Request) (commands.Reply, error) {
 	chat := req.ChatID()
 	if req.Location != nil {
-		return b.near(chat, *req.Location)
+		return commands.Reply{}, b.fresh(ctx, chat, req.MessageID, b.near(chat, *req.Location))
 	}
 	id, renamingOne := b.pendingRename(chat)
 	for _, word := range strings.Fields(req.Args) {
@@ -499,83 +376,58 @@ func (b *botState) onText(ctx context.Context, req commands.Request) (commands.R
 			continue
 		}
 		name := strings.Join(strings.Fields(strings.Replace(req.Args, word, "", 1)), " ")
-		return b.add(ctx, chat, word, name)
+		return commands.Reply{}, b.fresh(ctx, chat, req.MessageID, b.add(ctx, chat, word, name))
 	}
 	switch {
 	case renamingOne:
-		return b.rename(chat, id, req.Args)
+		return commands.Reply{}, b.fresh(ctx, chat, req.MessageID, b.rename(chat, id, req.Args))
 	case strings.TrimSpace(req.Args) == "":
-		return commands.Say(howToAdd), nil
+		return commands.Reply{}, b.fresh(ctx, chat, req.MessageID, newPanel())
 	case smallTalk(req.Args):
 		return commands.Say(joke()), nil
 	}
-	return b.add(ctx, chat, req.Args, "")
+	return commands.Reply{}, b.fresh(ctx, chat, req.MessageID, b.add(ctx, chat, req.Args, ""))
 }
 
-func (b *botState) near(chat string, at telegram.Location) (commands.Reply, error) {
+func (b *botState) near(chat string, at telegram.Location) panel {
 	user, _ := b.people.Get(chat)
 	if len(user.Searches) == 0 {
-		return commands.Say("Primero dime qué busco, y luego mándame la ubicación."), nil
+		return panel{text: "Primero dime qué busco, y luego mándame la ubicación.", keys: newPanel().keys}
 	}
 	latest := user.Searches[len(user.Searches)-1]
 	query := wallapop.Near(latest.Values(), at.Latitude, at.Longitude, defaultRadiusKm)
 	search, err := b.people.SetQuery(chat, latest.ID, "", query)
 	if err != nil {
-		return commands.Reply{}, err
+		return b.failurePanel(chat, err)
 	}
-	return saved("📍 Ahora cerca de ti", search), nil
+	return b.searchPanel(chat, search.ID, "📍 <b>Ahora cerca de ti</b>")
 }
 
-func (b *botState) rename(chat, id, name string) (commands.Reply, error) {
+func (b *botState) rename(chat, id, name string) panel {
 	name = strings.Join(strings.Fields(name), " ")
 	if runes := []rune(name); len(runes) > nameLimit {
 		name = string(runes[:nameLimit])
 	}
 	if name == "" {
-		return commands.Say("Necesito un nombre. Pulsa ✏️ otra vez en /busquedas."), nil
+		return b.searchPanel(chat, id, "Necesito un nombre. Pulsa ✏️ Renombrar otra vez.")
 	}
 	search, err := b.people.RenameSearch(chat, id, name)
 	if err != nil {
-		return commands.Reply{}, err
+		return b.failurePanel(chat, err)
 	}
-	return commands.Say("✏️ Ahora se llama <b>" + telegram.Escape(search.Name) + "</b>"), nil
+	return b.searchPanel(chat, search.ID, "✏️ <b>Renombrada</b>")
 }
 
-func (b *botState) add(ctx context.Context, chat, address, name string) (commands.Reply, error) {
+func (b *botState) add(ctx context.Context, chat, address, name string) panel {
 	search, err := addSearch(ctx, b.cfg, b.people, chat, address, name)
 	if err != nil {
-		return commands.Reply{}, err
+		return b.failurePanel(chat, err)
 	}
-	return saved("✅ Guardada", search), nil
-}
-
-func saved(title string, search users.Search) commands.Reply {
-	query := search.Values()
-	var t strings.Builder
-	fmt.Fprintf(&t, "%s <b>%s</b>\n", title, telegram.Escape(search.Name))
-	describe(&t, search.Place, query)
-	t.WriteString("\n<i>Te aviso de lo nuevo a partir de ahora</i>")
-	if wallapop.RadiusKm(query) == "" {
-		t.WriteString("\n<i>¿Solo cerca de ti? Mándame tu ubicación 📎</i>")
+	note := "✅ <b>Guardada</b>\nTe aviso de lo nuevo a partir de ahora."
+	if wallapop.RadiusKm(search.Values()) == "" {
+		note += "\n<i>¿Solo cerca de ti? Mándame tu ubicación 📎</i>"
 	}
-	return commands.Reply{Text: t.String(), Keys: &telegram.Keyboard{Rows: [][]telegram.Button{{
-		{Text: "🔗 Ver en Wallapop", URL: wallapop.WebURL(query)},
-	}}}}
-}
-
-func describe(t *strings.Builder, place string, query url.Values) {
-	km := wallapop.RadiusKm(query)
-	switch {
-	case km != "" && place != "":
-		fmt.Fprintf(t, "📍 %s, hasta %s km\n", telegram.Escape(place), telegram.Escape(km))
-	case km != "":
-		fmt.Fprintf(t, "📍 hasta %s km\n", telegram.Escape(km))
-	default:
-		t.WriteString("📍 toda España\n")
-	}
-	if price := priceRange(query.Get("min_sale_price"), query.Get("max_sale_price")); price != "" {
-		fmt.Fprintf(t, "💶 %s\n", telegram.Escape(price))
-	}
+	return b.searchPanel(chat, search.ID, note)
 }
 
 func priceRange(min, max string) string {
@@ -602,7 +454,21 @@ func (b *botState) onPress(ctx context.Context, press commands.Press) (string, *
 		verb, arg = data[:2], data[2:]
 	}
 
+	if view, ok := legacyViews[verb]; ok {
+		verb, arg = buttonPanel, view+arg
+	}
+	if verb == buttonMenu {
+		verb, arg = buttonPanel, legacyMenu[arg]
+	}
+	if verb == buttonKeep {
+		verb, arg = buttonPanel, viewList
+	}
+
 	switch verb {
+	case buttonPanel:
+		notice, err := b.onPanel(ctx, press, arg)
+		return notice, nil, err
+
 	case buttonAlbum, buttonPhoto:
 		id, _, _ := strings.Cut(arg, ":")
 		return b.album(press, id)
@@ -644,22 +510,11 @@ func (b *botState) onPress(ctx context.Context, press commands.Press) (string, *
 		if press.Message != nil && press.Message.ReplyMarkup != nil && rowHasAny(press.Message.ReplyMarkup, buttonUnmuteSeller) {
 			return "🔔 Vuelvo a avisarte de todos los vendedores", b.allAvisando(press, user), nil
 		}
-		return "Vuelvo a avisarte de todos los vendedores", b.keysOf(chat), nil
-
-	case buttonSent:
-		return b.sent(ctx, chat, arg)
-
-	case buttonMenu:
-		reply, err := b.runCommand(ctx, chat, arg)
-		if err != nil {
-			return err.Error(), nil, nil
+		var message int64
+		if press.Message != nil {
+			message = press.Message.MessageID
 		}
-		if reply.Text != "" && b.bot != nil {
-			if err := b.bot.To(chat).Text(ctx, reply.Text, reply.Keys); err != nil {
-				return "", nil, err
-			}
-		}
-		return "", nil, nil
+		return "🔔 Vuelvo a avisarte de todos los vendedores", nil, b.show(ctx, chat, message, b.listPanel(chat, ""))
 
 	case buttonUnmuteSeller:
 		now := time.Now()
@@ -701,75 +556,13 @@ func (b *botState) onPress(ctx context.Context, press commands.Press) (string, *
 	case buttonDropHeld:
 		return b.dropHeld(chat)
 
-	case buttonToggle:
-		search, err := b.people.Search(chat, arg)
-		if err != nil {
-			return err.Error(), nil, nil
-		}
-		search, err = b.people.SetMuted(chat, arg, !search.Muted)
-		if err != nil {
-			return "", nil, err
-		}
-		notice := "Vuelvo a avisarte de " + search.Name
-		if search.Muted {
-			notice = "Silenciada " + search.Name
-		}
-		return notice, b.keysOf(chat), nil
-
 	case buttonMute:
 		search, err := b.people.SetMuted(chat, arg, true)
 		if err != nil {
 			return err.Error(), nil, nil
 		}
 		done := &telegram.Keyboard{Rows: [][]telegram.Button{{telegram.Off("🔕 " + search.Name + " silenciada")}}}
-		return "Silenciada. Se reactiva en /busquedas", done, nil
-
-	case buttonRename:
-		search, err := b.people.Search(chat, arg)
-		if err != nil {
-			return err.Error(), nil, nil
-		}
-		b.mu.Lock()
-		if b.renaming == nil {
-			b.renaming = map[string]renaming{}
-		}
-		b.renaming[chat] = renaming{search: search.ID, asked: time.Now()}
-		b.mu.Unlock()
-		ask := "✏️ ¿Qué nombre le pongo a <b>" + telegram.Escape(search.Name) + "</b>?"
-		if b.bot != nil {
-			if err := b.bot.To(chat).Text(ctx, ask, nil); err != nil {
-				return "", nil, err
-			}
-		}
-		return "Escríbeme el nombre", nil, nil
-
-	case buttonCheck:
-		text, err := b.check(ctx, chat, arg)
-		if err != nil {
-			return err.Error(), nil, nil
-		}
-		return "", &telegram.Keyboard{Rows: [][]telegram.Button{{telegram.Off(text)}}}, nil
-
-	case buttonAskDelete:
-		search, err := b.people.Search(chat, arg)
-		if err != nil {
-			return err.Error(), nil, nil
-		}
-		return "¿Eliminar " + search.Name + "?", &telegram.Keyboard{Rows: [][]telegram.Button{{
-			{Text: "🗑 Eliminar " + search.Name, Data: buttonDelete + search.ID, Style: "danger"},
-			{Text: "No", Data: buttonKeep},
-		}}}, nil
-
-	case buttonDelete:
-		search, err := b.people.Delete(chat, arg)
-		if err != nil {
-			return err.Error(), b.keysOf(chat), nil
-		}
-		b.log.Info("search deleted", "chat", chat, "search", search.Name)
-		return "Eliminada " + search.Name, b.keysOf(chat), nil
-
-	case buttonKeep:
-		return "", b.keysOf(chat), nil
+		return "Silenciada. Se reactiva en Mis búsquedas", done, nil
 
 	case buttonLeave:
 		// A round in progress would write this chat's folder back after it is removed.
@@ -790,14 +583,6 @@ func (b *botState) onPress(ctx context.Context, press commands.Press) (string, *
 		return "", &telegram.Keyboard{Rows: [][]telegram.Button{{telegram.Off("Sigues dentro")}}}, nil
 	}
 	return "", nil, nil
-}
-
-func (b *botState) keysOf(chat string) *telegram.Keyboard {
-	user, _ := b.people.Get(chat)
-	if keys := searchKeys(user, b.cfg.BotName); keys != nil {
-		return keys
-	}
-	return &telegram.Keyboard{}
 }
 
 // check runs one search, or all when id is empty. New listings are sent by the round itself.
@@ -827,19 +612,6 @@ func (b *botState) check(ctx context.Context, chat, id string) (string, error) {
 		text += " - ⚠️ " + res.Failures[0].Error
 	}
 	return text, nil
-}
-
-func checkKeys(user users.User) *telegram.Keyboard {
-	keys := &telegram.Keyboard{}
-	for _, search := range user.Searches {
-		text := "🔎 " + search.Name
-		if search.Muted {
-			text = "🔕 " + search.Name
-		}
-		keys.Rows = append(keys.Rows, []telegram.Button{{Text: text, Data: buttonCheck + search.ID}})
-	}
-	keys.Rows = append(keys.Rows, []telegram.Button{{Text: "Todas", Data: buttonCheck, Style: "primary"}})
-	return keys
 }
 
 func listingKeys(search watch.Search, item wallapop.SearchItem) *telegram.Keyboard {
@@ -1051,27 +823,6 @@ func (b *botState) dropHeld(chat string) (string, *telegram.Keyboard, error) {
 	return "", &telegram.Keyboard{Rows: [][]telegram.Button{{telegram.Off("Vale, no te los mando")}}}, nil
 }
 
-func (b *botState) sent(ctx context.Context, chat, id string) (string, *telegram.Keyboard, error) {
-	search, err := b.people.Search(chat, id)
-	if err != nil {
-		return err.Error(), nil, nil
-	}
-	seen, err := watch.LoadSeen(userDir(b.cfg, chat))
-	if err != nil {
-		return "", nil, err
-	}
-	text, any := sentText(search, seen.SentBy(id), time.Now())
-	if !any {
-		return "Aún no te he mandado nada de " + search.Name, nil, nil
-	}
-	if b.bot != nil {
-		if err := b.bot.To(chat).Text(ctx, text, nil); err != nil {
-			return "", nil, err
-		}
-	}
-	return "", nil, nil
-}
-
 func sentText(search users.Search, sent []watch.Record, now time.Time) (string, bool) {
 	if len(sent) == 0 {
 		return "", false
@@ -1097,81 +848,10 @@ func sentText(search users.Search, sent []watch.Record, now time.Time) (string, 
 	return t.String(), true
 }
 
-// actionRow is icons only: five words do not fit a phone's width.
-func actionRow(search users.Search, bell, style, bot string) []telegram.Button {
-	row := []telegram.Button{
-		{Text: bell, Data: buttonToggle + search.ID, Style: style},
-		{Text: "📋", Data: buttonSent + search.ID},
-	}
-	if bot != "" {
-		row = append(row, telegram.Button{Text: "📤", URL: shareURL(bot, search)})
-	}
-	return append(row,
-		telegram.Button{Text: "✏️", Data: buttonRename + search.ID},
-		telegram.Button{Text: "🗑", Data: buttonAskDelete + search.ID})
-}
-
-func searchKeys(user users.User, bot string) *telegram.Keyboard {
-	keys := &telegram.Keyboard{}
-	for _, search := range user.Searches {
-		name, bell, style := "🔎 "+search.Name, "🔔", "success"
-		if search.Muted {
-			name, bell, style = "🔕 "+search.Name, "🔕", "danger"
-		}
-		keys.Rows = append(keys.Rows,
-			[]telegram.Button{{Text: name, URL: wallapop.WebURL(search.Values())}},
-			actionRow(search, bell, style, bot))
-	}
-	if muted := user.MutedSellerCount(time.Now()); muted > 0 {
-		keys.Rows = append(keys.Rows, []telegram.Button{
-			{Text: fmt.Sprintf("🤫 Volver a avisar de %s", sellers(muted)), Data: buttonUnmuteSellers},
-		})
-	}
-	if len(keys.Rows) == 0 {
-		return nil
-	}
-	return keys
-}
-
 // lastRound is zero until a full round has been saved.
 func (b *botState) lastRound() watch.Result {
 	res, _ := watch.LoadResult(b.cfg.DataDir)
 	return res
-}
-
-func searchesText(user users.User, last watch.Result, now time.Time) string {
-	if len(user.Searches) == 0 {
-		return "🔎 <b>Aún no tienes búsquedas</b>\n\n" + howToAdd
-	}
-	muted := 0
-	for _, search := range user.Searches {
-		if search.Muted {
-			muted++
-		}
-	}
-	var t strings.Builder
-	t.WriteString("🔎 <b>Tus búsquedas</b>")
-	if muted > 0 {
-		fmt.Fprintf(&t, " - %d silenciadas", muted)
-	}
-	t.WriteString("\n<i>Toca el nombre para abrirla en Wallapop</i>\n<i>🔔 silenciar - 📋 últimos anuncios - 📤 compartir - ✏️ renombrar - 🗑 eliminar</i>")
-	if muted := user.MutedSellerCount(now); muted > 0 {
-		fmt.Fprintf(&t, "\n🤫 %s %s", sellers(muted), plural(muted, "silenciado", "silenciados"))
-	}
-	if !last.StartedAt.IsZero() {
-		fmt.Fprintf(&t, "\n\n🕐 Última revisión %s", ago(last.StartedAt.Add(last.Duration), now))
-		if !last.OK() {
-			t.WriteString(", con errores ⚠️")
-		}
-	}
-	return t.String()
-}
-
-func sellers(n int) string {
-	if n == 1 {
-		return "1 vendedor"
-	}
-	return fmt.Sprintf("%d vendedores", n)
 }
 
 func ago(at, now time.Time) string {
