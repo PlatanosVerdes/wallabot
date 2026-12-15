@@ -272,8 +272,10 @@ func (b *botState) addShared(chat, id string) (commands.Reply, error) {
 // shareURL opens Telegram's share sheet with a link that adds the search to whoever opens it.
 func shareURL(bot string, search users.Search) string {
 	link := "https://t.me/" + bot + "?start=" + sharePrefix + search.ID
-	text := "🔎 " + search.Name + "\nTe aviso de lo nuevo en Wallapop con wallabot: abre el enlace y pulsa Iniciar."
-	return "https://t.me/share/url?" + url.Values{"url": {link}, "text": {text}}.Encode()
+	text := "Te comparto mi búsqueda de Wallapop «" + search.Name + "». " +
+		"Abre el enlace, pulsa Iniciar y wallabot te avisará de cada anuncio nuevo."
+	// Telegram shows a "+" as a plus, so spaces go as %20.
+	return "https://t.me/share/url?url=" + url.QueryEscape(link) + "&text=" + strings.ReplaceAll(url.QueryEscape(text), "+", "%20")
 }
 
 func (b *botState) menu(chat string) commands.Reply {
