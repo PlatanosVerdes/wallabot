@@ -433,12 +433,35 @@ func spamListing() wallapop.SearchItem {
 	return item
 }
 
+// An album takes no buttons, so the text and buttons follow it in a message of their own.
+func TestAListingSendsEveryPhotoThenItsButtons(t *testing.T) {
+	b := newBot(t)
+	ctx := context.Background()
+	m := &messenger{bot: b.bot}
+	search := watch.Search{ID: "s1", Name: "escape"}
+	if err := m.Listing(ctx, search, spamListing()); err != nil {
+		t.Fatal(err)
+	}
+	albums, texts := calls(b, "sendMediaGroup"), calls(b, "sendMessage")
+	if len(albums) != 1 || strings.Count(albums[0].Get("media"), `"photo"`) != 3 || len(texts) != 1 ||
+		!strings.Contains(texts[0].Get("reply_markup"), buttonMute+"s1") || !strings.Contains(texts[0].Get("text"), "Escape Mivv") {
+		t.Fatalf("sent albums %v and texts %v", albums, texts)
+	}
+
+	single := spamListing()
+	single.Images = single.Images[:1]
+	_ = m.Listing(ctx, search, single)
+	if photos := calls(b, "sendPhoto"); len(photos) != 1 || photos[0].Get("reply_markup") == "" {
+		t.Fatalf("one photo was sent as %v", photos)
+	}
+}
+
 func TestASellerIsSilencedForAWhile(t *testing.T) {
 	b := newBot(t)
 	ctx := context.Background()
 	item := spamListing()
 	keys := listingKeys(watch.Search{ID: "s1", Name: "escape xsr 900"}, item)
-	if len(keys.Rows) != 2 || keys.Rows[1][0].Text != "📷 3 fotos" || !sellerButton(keys.Rows[1][1]) {
+	if len(keys.Rows) != 2 || keys.Rows[1][0].Data != buttonMute+"s1" || !sellerButton(keys.Rows[1][1]) {
 		t.Fatalf("the listing has %+v", keys.Rows)
 	}
 
@@ -446,12 +469,12 @@ func TestASellerIsSilencedForAWhile(t *testing.T) {
 	if asked.Rows[0][0].URL != item.URL() || len(asked.Rows) != 3 {
 		t.Fatalf("the choice lost the other buttons: %+v", asked.Rows)
 	}
-	if last := asked.Rows[2]; last[0].Data != buttonAlbum+item.ID || last[1].Data != buttonKeepSeller+item.UserID {
-		t.Fatalf("the photos did not stay next to Cancelar: %+v", last)
+	if last := asked.Rows[2]; last[0].Data != buttonMute+"s1" || last[1].Data != buttonKeepSeller+item.UserID {
+		t.Fatalf("the search silence did not stay next to Cancelar: %+v", last)
 	}
 
 	_, back, _ := b.onPress(ctx, pressOn(asked, buttonKeepSeller+item.UserID))
-	if len(back.Rows) != 2 || back.Rows[1][0].Data != buttonAlbum+item.ID || back.Rows[1][1].Data != buttonAskSeller+item.UserID {
+	if len(back.Rows) != 2 || back.Rows[1][0].Data != buttonMute+"s1" || back.Rows[1][1].Data != buttonAskSeller+item.UserID {
 		t.Fatalf("cancel did not bring the buttons back: %+v", back.Rows)
 	}
 	if user, _ := b.people.Get(ownerChat); user.MutedSellerCount(time.Now()) != 0 {
@@ -459,7 +482,7 @@ func TestASellerIsSilencedForAWhile(t *testing.T) {
 	}
 
 	_, done, _ := b.onPress(ctx, pressOn(asked, buttonMuteSeller+"w"+item.UserID))
-	if len(done.Rows) != 2 || done.Rows[1][0].Data != buttonAlbum+item.ID || !strings.Contains(done.Rows[1][1].Text, "1 semana") {
+	if len(done.Rows) != 2 || done.Rows[1][0].Data != buttonMute+"s1" || !strings.Contains(done.Rows[1][1].Text, "1 semana") {
 		t.Fatalf("the silence was not shown: %+v", done.Rows)
 	}
 	user, _ := b.people.Get(ownerChat)
@@ -501,7 +524,7 @@ func TestThePhotosArriveAsOneAlbum(t *testing.T) {
 	}
 
 	keys := listingKeys(watch.Search{ID: "s1", Name: "escape"}, item)
-	for _, data := range []string{keys.Rows[1][0].Data, buttonPhoto + item.ID + ":1"} {
+	for _, data := range []string{buttonAlbum + item.ID, buttonPhoto + item.ID + ":1"} {
 		notice, _, err := b.onPress(context.Background(), pressOn(keys, data))
 		if err != nil || !strings.Contains(notice, "3 fotos") {
 			t.Fatalf("%s answered %q, %v", data, notice, err)

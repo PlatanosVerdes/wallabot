@@ -238,9 +238,8 @@ func sellerToggle(seller, title string, until time.Time, muted bool, now time.Ti
 	}
 	if muted {
 		return telegram.Button{
-			Text:  "🤫 " + left(until, now) + ": " + title,
-			Data:  buttonUnmuteSeller + seller,
-			Style: "danger",
+			Text: "🤫 " + left(until, now) + ": " + title,
+			Data: buttonUnmuteSeller + seller,
 		}
 	}
 	end := int64(0)
@@ -248,9 +247,8 @@ func sellerToggle(seller, title string, until time.Time, muted bool, now time.Ti
 		end = until.Unix()
 	}
 	return telegram.Button{
-		Text:  "🔔 Avisando: " + title,
-		Data:  fmt.Sprintf("%s%s:%d", buttonRemuteSeller, seller, end),
-		Style: "success",
+		Text: "🔔 Avisando: " + title,
+		Data: fmt.Sprintf("%s%s:%d", buttonRemuteSeller, seller, end),
 	}
 }
 
@@ -615,31 +613,24 @@ func (b *botState) check(ctx context.Context, chat, id string) (string, error) {
 }
 
 func listingKeys(search watch.Search, item wallapop.SearchItem) *telegram.Keyboard {
-	keys := &telegram.Keyboard{Rows: [][]telegram.Button{{
-		{Text: "🔗 Ver anuncio", URL: item.URL(), Style: "primary"},
-		{Text: "🔕 Silenciar búsqueda", Data: buttonMute + search.ID, Style: "danger"},
-	}}}
-	var more []telegram.Button
-	if photos := len(item.Photos()); photos > 1 {
-		more = append(more, telegram.Button{Text: fmt.Sprintf("📷 %d fotos", photos), Data: buttonAlbum + item.ID})
-	}
+	keys := &telegram.Keyboard{Rows: [][]telegram.Button{
+		{{Text: "🔗 Ver anuncio", URL: item.URL()}},
+		{{Text: "🔕 Silenciar búsqueda", Data: buttonMute + search.ID}},
+	}}
 	if item.UserID != "" {
-		more = append(more, askSeller(item.UserID))
-	}
-	if len(more) > 0 {
-		keys.Rows = append(keys.Rows, more)
+		keys.Rows[1] = append(keys.Rows[1], askSeller(item.UserID))
 	}
 	return keys
 }
 
 func askSeller(seller string) telegram.Button {
-	return telegram.Button{Text: "🤫 Vendedor", Data: buttonAskSeller + seller}
+	return telegram.Button{Text: "🤫 Silenciar vendedor", Data: buttonAskSeller + seller}
 }
 
 func silenceRows(seller string) [][]telegram.Button {
 	var choices []telegram.Button
 	for _, s := range silences {
-		choices = append(choices, telegram.Button{Text: s.label, Data: buttonMuteSeller + s.code + seller, Style: "danger"})
+		choices = append(choices, telegram.Button{Text: s.label, Data: buttonMuteSeller + s.code + seller})
 	}
 	return [][]telegram.Button{choices, {{Text: "Cancelar", Data: buttonKeepSeller + seller}}}
 }
@@ -760,7 +751,7 @@ func heldText(count int) string {
 
 func heldKeys() *telegram.Keyboard {
 	return &telegram.Keyboard{Rows: [][]telegram.Button{{
-		{Text: "Sí", Data: buttonSendHeld, Style: "success"},
+		{Text: "Sí", Data: buttonSendHeld},
 		{Text: "No", Data: buttonDropHeld},
 	}}}
 }

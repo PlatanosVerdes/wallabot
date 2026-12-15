@@ -471,12 +471,21 @@ func mutedSeller(people *users.Store, chat string) func(string) bool {
 type messenger struct{ bot *telegram.Bot }
 
 func (m *messenger) Listing(ctx context.Context, search watch.Search, item wallapop.SearchItem) error {
-	return m.bot.Photo(ctx, item.Photo(), watch.Line(search.Name, item, telegram.Escape), listingKeys(search, item))
+	return m.send(ctx, item, watch.Line(search.Name, item, telegram.Escape), listingKeys(search, item))
 }
 
 func (m *messenger) Cheaper(ctx context.Context, search watch.Search, item wallapop.SearchItem, before float64) error {
-	return m.bot.Photo(ctx, item.Photo(), watch.CheaperLine(search.Name, item, before, telegram.Escape),
-		listingKeys(search, item))
+	return m.send(ctx, item, watch.CheaperLine(search.Name, item, before, telegram.Escape), listingKeys(search, item))
+}
+
+// send puts every photo in an album and the text and buttons right below it, as an album takes no buttons.
+func (m *messenger) send(ctx context.Context, item wallapop.SearchItem, caption string, keys *telegram.Keyboard) error {
+	if photos := item.Photos(); len(photos) > 1 {
+		if err := m.bot.Album(ctx, photos, 0); err == nil {
+			return m.bot.Text(ctx, caption, keys)
+		}
+	}
+	return m.bot.Photo(ctx, item.Photo(), caption, keys)
 }
 
 func (m *messenger) Held(ctx context.Context, count int) error {
