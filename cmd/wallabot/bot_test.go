@@ -571,13 +571,27 @@ func TestSilencedSellersAreListedByWhatTheySell(t *testing.T) {
 	_ = b.people.MuteSeller(ownerChat, "other", time.Time{}, now)
 
 	reply := b.sellers(ownerChat, now)
-	if len(reply.Keys.Rows) != 3 || !strings.Contains(reply.Keys.Rows[1][0].Text, "Escape Mivv - 30 h") ||
-		!strings.Contains(reply.Keys.Rows[0][0].Text, "Vendedor other - siempre") {
+	if len(reply.Keys.Rows) != 3 || !strings.Contains(reply.Keys.Rows[1][0].Text, "30 h: Escape Mivv") ||
+		!strings.Contains(reply.Keys.Rows[0][0].Text, "siempre: Vendedor other") {
 		t.Fatalf("the list is %+v", reply.Keys.Rows)
 	}
 
 	_, keys, _ := b.onButton(context.Background(), ownerChat, buttonUnmuteSeller+item.UserID)
 	if len(keys.Rows) != 1 || !strings.Contains(keys.Rows[0][0].Text, "other") {
 		t.Fatalf("after one unmute %+v", keys.Rows)
+	}
+}
+
+// The name gets a row of its own, so a long one is not cut to three letters.
+func TestEachSearchHasItsNameOnARow(t *testing.T) {
+	b := newBot(t)
+	_, _ = b.onText(context.Background(), commands.Request{Chat: telegram.Chat{ID: 100}, Args: "mitsubishi outlander turbo 2004"})
+	user, _ := b.people.Get(ownerChat)
+	keys := searchKeys(user)
+	if len(keys.Rows) != 2 || keys.Rows[0][0].Text != "🔎 mitsubishi outlander turbo 2004" || keys.Rows[0][0].URL == "" {
+		t.Fatalf("the name row is %+v", keys.Rows)
+	}
+	if row := keys.Rows[1]; len(row) != 4 || row[0].Data != buttonToggle+user.Searches[0].ID || row[1].Text != "📋 Últimos" {
+		t.Fatalf("the action row is %+v", row)
 	}
 }
