@@ -312,7 +312,7 @@ func (b *botState) sellers(chat string, now time.Time) commands.Reply {
 			what = string(runes[:31]) + "…"
 		}
 		keys.Rows = append(keys.Rows, []telegram.Button{{
-			Text: "🔔 " + what + " - " + left(user.MutedSellers[seller], now),
+			Text: "🔔 " + left(user.MutedSellers[seller], now) + ": " + what,
 			Data: buttonUnmuteSeller + seller,
 		}})
 	}
@@ -937,16 +937,18 @@ func sentText(search users.Search, sent []watch.Record, now time.Time) (string, 
 func searchKeys(user users.User) *telegram.Keyboard {
 	keys := &telegram.Keyboard{}
 	for _, search := range user.Searches {
-		text, style := "🔔 "+search.Name, "success"
+		name, bell, style := "🔎 "+search.Name, "🔔", "success"
 		if search.Muted {
-			text, style = "🔕 "+search.Name, "danger"
+			name, bell, style = "🔕 "+search.Name, "🔕", "danger"
 		}
-		keys.Rows = append(keys.Rows, []telegram.Button{
-			{Text: text, Data: buttonToggle + search.ID, Style: style},
-			{Text: "📋", Data: buttonSent + search.ID},
-			{Text: "✏️", Data: buttonRename + search.ID},
-			{Text: "🗑", Data: buttonAskDelete + search.ID},
-		})
+		keys.Rows = append(keys.Rows,
+			[]telegram.Button{{Text: name, URL: wallapop.WebURL(search.Values())}},
+			[]telegram.Button{
+				{Text: bell, Data: buttonToggle + search.ID, Style: style},
+				{Text: "📋 Últimos", Data: buttonSent + search.ID},
+				{Text: "✏️", Data: buttonRename + search.ID},
+				{Text: "🗑", Data: buttonAskDelete + search.ID},
+			})
 	}
 	if muted := user.MutedSellerCount(time.Now()); muted > 0 {
 		keys.Rows = append(keys.Rows, []telegram.Button{
@@ -980,7 +982,7 @@ func searchesText(user users.User, last watch.Result, now time.Time) string {
 	if muted > 0 {
 		fmt.Fprintf(&t, " - %d silenciadas", muted)
 	}
-	t.WriteString("\n<i>🔔 silenciar - 📋 lo que te he mandado - ✏️ renombrar - 🗑 eliminar</i>")
+	t.WriteString("\n<i>Toca el nombre para abrirla en Wallapop</i>\n<i>🔔 silenciar - ✏️ renombrar - 🗑 eliminar</i>")
 	if muted := user.MutedSellerCount(now); muted > 0 {
 		fmt.Fprintf(&t, "\n🤫 %s %s", sellers(muted), plural(muted, "silenciado", "silenciados"))
 	}
