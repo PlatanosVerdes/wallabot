@@ -538,7 +538,7 @@ func TestTheMenuCountsAndRunsTheCommands(t *testing.T) {
 	_ = b.people.MuteSeller(ownerChat, "xzo8d9lo5769", time.Now().Add(24*time.Hour), time.Now())
 
 	menu := b.menu(ownerChat)
-	for _, want := range []string{"1 búsqueda activa", "🔕 1 silenciada", "🔇 1 vendedor silenciado"} {
+	for _, want := range []string{"1 búsqueda activa", "🔕 1 silenciada", "🤫 1 vendedor silenciado"} {
 		if !strings.Contains(menu.Text, want) {
 			t.Fatalf("the menu says %q, missing %q", menu.Text, want)
 		}

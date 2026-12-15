@@ -223,7 +223,7 @@ var menuItems = []struct{ label, command string }{
 	{"➕ Nueva búsqueda", "nueva"},
 	{"📋 Mis búsquedas", "busquedas"},
 	{"🔄 Buscar ahora", "ahora"},
-	{"🔇 Vendedores", "vendedores"},
+	{"🤫 Vendedores", "vendedores"},
 	{"❓ Ayuda", "ayuda"},
 }
 
@@ -264,7 +264,7 @@ func (b *botState) menu(chat string) commands.Reply {
 		fmt.Fprintf(&t, "\n🔕 %d %s", silenced, plural(silenced, "silenciada", "silenciadas"))
 	}
 	if muted := user.MutedSellerCount(time.Now()); muted > 0 {
-		fmt.Fprintf(&t, "\n🔇 %s %s", sellers(muted), plural(muted, "silenciado", "silenciados"))
+		fmt.Fprintf(&t, "\n🤫 %s %s", sellers(muted), plural(muted, "silenciado", "silenciados"))
 	}
 	return commands.Reply{Text: t.String(), Keys: menuKeys()}
 }
@@ -295,7 +295,7 @@ func (b *botState) sellers(chat string, now time.Time) commands.Reply {
 		}
 	}
 	if len(ids) == 0 {
-		return commands.Say("🔇 <b>No tienes vendedores silenciados</b>\n\n<i>Pulsa 🔇 Vendedor en un anuncio para dejar de ver lo suyo.</i>")
+		return commands.Say("🤫 <b>No tienes vendedores silenciados</b>\n\n<i>Pulsa 🤫 Vendedor en un anuncio para dejar de ver lo suyo.</i>")
 	}
 	sort.Strings(ids)
 	titles := map[string]string{}
@@ -320,7 +320,7 @@ func (b *botState) sellers(chat string, now time.Time) commands.Reply {
 		keys.Rows = append(keys.Rows, []telegram.Button{{Text: "🔔 Quitar todos", Data: buttonUnmuteSellers, Style: "primary"}})
 	}
 	return commands.Reply{
-		Text: fmt.Sprintf("🔇 <b>%s %s</b>\n<i>Pulsa uno para volver a ver sus anuncios</i>",
+		Text: fmt.Sprintf("🤫 <b>%s %s</b>\n<i>Pulsa uno para volver a ver sus anuncios</i>",
 			capitalize(sellers(len(ids))), plural(len(ids), "silenciado", "silenciados")),
 		Keys: keys,
 	}
@@ -493,7 +493,7 @@ func (b *botState) onPress(ctx context.Context, press commands.Press) (string, *
 				return "", nil, err
 			}
 			b.log.Info("seller muted", "chat", chat, "seller", seller, "for", s.label)
-			done := [][]telegram.Button{{telegram.Off("🔇 Silenciado " + s.label)}}
+			done := [][]telegram.Button{{telegram.Off("🤫 Silenciado " + s.label)}}
 			return "No te mando nada más de este vendedor " + forHowLong(s), withSeller(press, done), nil
 		}
 		return "", nil, nil
@@ -698,7 +698,7 @@ func listingKeys(search watch.Search, item wallapop.SearchItem) *telegram.Keyboa
 }
 
 func askSeller(seller string) telegram.Button {
-	return telegram.Button{Text: "🔇 Vendedor", Data: buttonAskSeller + seller}
+	return telegram.Button{Text: "🤫 Vendedor", Data: buttonAskSeller + seller}
 }
 
 func silenceRows(seller string) [][]telegram.Button {
@@ -718,8 +718,8 @@ func forHowLong(s silence) string {
 
 // sellerButton also matches the label an earlier silence left, which has no data.
 func sellerButton(button telegram.Button) bool {
-	// 🙅 is the label of listings sent before the mute emoji.
-	if button.Disabled != nil && (strings.HasPrefix(button.Text, "🔇") || strings.HasPrefix(button.Text, "🙅")) {
+	// 🙅 is the label of listings sent before 🤫.
+	if button.Disabled != nil && (strings.HasPrefix(button.Text, "🤫") || strings.HasPrefix(button.Text, "🙅")) {
 		return true
 	}
 	for _, verb := range []string{buttonAskSeller, buttonMuteSeller, buttonKeepSeller} {
@@ -950,7 +950,7 @@ func searchKeys(user users.User) *telegram.Keyboard {
 	}
 	if muted := user.MutedSellerCount(time.Now()); muted > 0 {
 		keys.Rows = append(keys.Rows, []telegram.Button{
-			{Text: fmt.Sprintf("🔇 Volver a avisar de %s", sellers(muted)), Data: buttonUnmuteSellers},
+			{Text: fmt.Sprintf("🤫 Volver a avisar de %s", sellers(muted)), Data: buttonUnmuteSellers},
 		})
 	}
 	if len(keys.Rows) == 0 {
@@ -982,7 +982,7 @@ func searchesText(user users.User, last watch.Result, now time.Time) string {
 	}
 	t.WriteString("\n<i>🔔 silenciar - 📋 lo que te he mandado - ✏️ renombrar - 🗑 eliminar</i>")
 	if muted := user.MutedSellerCount(now); muted > 0 {
-		fmt.Fprintf(&t, "\n🔇 %s %s", sellers(muted), plural(muted, "silenciado", "silenciados"))
+		fmt.Fprintf(&t, "\n🤫 %s %s", sellers(muted), plural(muted, "silenciado", "silenciados"))
 	}
 	if !last.StartedAt.IsZero() {
 		fmt.Fprintf(&t, "\n\n🕐 Última revisión %s", ago(last.StartedAt.Add(last.Duration), now))
