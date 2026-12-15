@@ -189,6 +189,19 @@ func TestFloodIsCapped(t *testing.T) {
 	if len(notify.said) != 1 || !strings.Contains(notify.said[0], "3 anuncios") {
 		t.Fatalf("the tail message was %v", notify.said)
 	}
+
+	// The next rounds send the held ones, oldest first, and a muted seller's leave the queue.
+	opt.MutedSeller = func(seller string) bool { return seller == "seller-n3" }
+	res = Run(context.Background(), client, seen, searches, notify, opt, quiet())
+	if len(notify.listings) != 4 || !strings.HasSuffix(notify.listings[2], "numero 2") || res.Held != 0 {
+		t.Fatalf("after the queue sent %v, held %d", notify.listings, res.Held)
+	}
+	if res.FromMutedSellers != 1 {
+		t.Fatalf("from muted sellers = %d, expected 1", res.FromMutedSellers)
+	}
+	if Run(context.Background(), client, seen, searches, notify, opt, quiet()); len(notify.listings) != 4 {
+		t.Fatalf("a queued listing was sent twice: %v", notify.listings)
+	}
 }
 
 func TestLine(t *testing.T) {

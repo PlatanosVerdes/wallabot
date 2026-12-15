@@ -147,6 +147,57 @@ func Run(ctx context.Context, client Searcher, seen *Seen, searches []Search, no
 
 	hasher := NewHasher(opt.PhotosPerItem)
 	now := time.Now()
+	full := func() bool { return opt.MaxAlerts > 0 && len(res.New)+len(res.Cheaper) >= opt.MaxAlerts }
+	muted := func(item wallapop.SearchItem) bool {
+		return opt.MutedSeller != nil && item.UserID != "" && opt.MutedSeller(item.UserID)
+	}
+	announce := func(search Search, item wallapop.SearchItem) {
+		res.New = append(res.New, Hit{
+			Search: search.Name, Title: item.Title,
+			Price: item.Price.Amount, City: item.Where(), URL: item.URL(),
+		})
+		if notify == nil {
+			return
+		}
+		if detailer, ok := client.(Detailer); ok {
+			if d, err := detailer.Details(ctx, item.ID); err == nil {
+				item.Details = &d
+			} else if !errors.Is(err, errNoDetails) {
+				log.Warn("listing sent without its details", "title", item.Title, "err", err)
+			}
+		}
+		if err := notify.Listing(ctx, search, item); err != nil {
+			log.Error("could not send the message", "title", item.Title, "err", err)
+			res.Failures = append(res.Failures, Failure{Search: search.Name, Error: err.Error()})
+			return
+		}
+		seen.MarkSent(item, search.ID, now)
+	}
+
+	byID := make(map[string]Search, len(searches))
+	ids := make(map[string]bool, len(searches))
+	for _, search := range searches {
+		byID[search.ID], ids[search.ID] = search, true
+	}
+	// What the cap held back last round goes first, so the queue drains before new ones join it.
+	if !opt.DryRun {
+		for _, rec := range seen.Queue(ids) {
+			item := *rec.Waiting
+			switch {
+			case muted(item):
+				seen.Release(item.ID)
+				res.FromMutedSellers++
+			case opt.MaxAge > 0 && now.Sub(item.Created()) > opt.MaxAge:
+				seen.Release(item.ID)
+			case full():
+			default:
+				seen.Release(item.ID)
+				announce(byID[rec.SearchID], item)
+			}
+		}
+	}
+
+	heldNow := 0
 	for _, search := range searches {
 		res.Watched++
 		if err := ctx.Err(); err != nil {
@@ -171,7 +222,7 @@ func Run(ctx context.Context, client Searcher, seen *Seen, searches []Search, no
 		sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt < items[j].CreatedAt })
 
 		for _, item := range items {
-			if opt.MutedSeller != nil && item.UserID != "" && opt.MutedSeller(item.UserID) {
+			if muted(item) {
 				if !seen.Known(item.ID) {
 					log.Info("muted seller", "title", item.Title, "seller", item.UserID, "search", search.Name)
 					res.FromMutedSellers++
@@ -184,8 +235,7 @@ func Run(ctx context.Context, client Searcher, seen *Seen, searches []Search, no
 				if opt.Drop <= 0 || !worth {
 					continue
 				}
-				if opt.MaxAlerts > 0 && len(res.New)+len(res.Cheaper) >= opt.MaxAlerts {
-					res.Held++
+				if full() {
 					continue
 				}
 				res.Cheaper = append(res.Cheaper, Hit{
@@ -222,37 +272,25 @@ func Run(ctx context.Context, client Searcher, seen *Seen, searches []Search, no
 			switch {
 			case firstPass, opt.MaxAge > 0 && now.Sub(item.Created()) > opt.MaxAge:
 				res.Seeded++
-			case opt.MaxAlerts > 0 && len(res.New)+len(res.Cheaper) >= opt.MaxAlerts:
-				res.Held++
+			case full():
+				heldNow++
+				if !opt.DryRun {
+					seen.Hold(item, search.ID)
+				}
 			default:
-				res.New = append(res.New, Hit{
-					Search: search.Name, Title: item.Title,
-					Price: item.Price.Amount, City: item.Where(), URL: item.URL(),
-				})
-				if notify == nil {
-					continue
-				}
-				if detailer, ok := client.(Detailer); ok {
-					if d, err := detailer.Details(ctx, item.ID); err == nil {
-						item.Details = &d
-					} else if !errors.Is(err, errNoDetails) {
-						log.Warn("listing sent without its details", "title", item.Title, "err", err)
-					}
-				}
-				if err := notify.Listing(ctx, search, item); err != nil {
-					log.Error("could not send the message", "title", item.Title, "err", err)
-					res.Failures = append(res.Failures, Failure{Search: search.Name, Error: err.Error()})
-					continue
-				}
-				seen.MarkSent(item, search.ID, now)
+				announce(search, item)
 			}
 		}
 		seen.MarkWatched(search.ID, now)
 	}
 
+	res.Held = heldNow
+	if !opt.DryRun {
+		res.Held = len(seen.Queue(ids))
+	}
 	// A flood is capped: a hundred messages in a row is a reason to mute the bot.
 	if res.Held > 0 && notify != nil && !opt.DryRun {
-		text := fmt.Sprintf("… y %d anuncios nuevos mas en esta ronda, sin mandar.", res.Held)
+		text := fmt.Sprintf("… y %d anuncios más en cola, te los mando en la próxima ronda.", res.Held)
 		if err := notify.Say(ctx, text); err != nil {
 			log.Error("could not send the tail message", "err", err)
 		}

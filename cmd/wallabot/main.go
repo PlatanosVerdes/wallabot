@@ -426,7 +426,11 @@ func runWatch(ctx context.Context, cfg config.Config, people *users.Store, log *
 			notify = &messenger{bot: bot.To(user.Chat)}
 		}
 		userOpt := opt
-		userOpt.MutedSeller = func(seller string) bool { return user.SellerMuted(seller, time.Now()) }
+		// Read live, so a seller silenced while this round is sending stops at the next listing.
+		userOpt.MutedSeller = func(seller string) bool {
+			current, _ := people.Get(user.Chat)
+			return current.SellerMuted(seller, time.Now())
+		}
 		res := watch.Run(ctx, catalogue, seen, searches, notify, userOpt, log)
 		res.Silenced = silenced
 		for i := range res.New {

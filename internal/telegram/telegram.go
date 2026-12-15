@@ -152,15 +152,12 @@ func (c Chat) Name() string {
 }
 
 type Message struct {
-	MessageID int64     `json:"message_id"`
-	Date      int64     `json:"date"`
-	Text      string    `json:"text"`
-	Chat      Chat      `json:"chat"`
-	Location  *Location `json:"location"`
-	Caption   string    `json:"caption"`
-	// CaptionEntities are kept raw: an edit sends them back so the caption keeps its bold.
-	CaptionEntities json.RawMessage `json:"caption_entities"`
-	ReplyMarkup     *Keyboard       `json:"reply_markup"`
+	MessageID   int64     `json:"message_id"`
+	Date        int64     `json:"date"`
+	Text        string    `json:"text"`
+	Chat        Chat      `json:"chat"`
+	Location    *Location `json:"location"`
+	ReplyMarkup *Keyboard `json:"reply_markup"`
 }
 
 type Location struct {
@@ -319,28 +316,35 @@ func (b *Bot) EditKeys(ctx context.Context, messageID int64, keys *Keyboard) err
 	return b.call(ctx, "editMessageReplyMarkup", form)
 }
 
-// EditPhoto swaps the picture of a sent photo; the caption goes again or Telegram drops it.
-func (b *Bot) EditPhoto(ctx context.Context, messageID int64, photo, caption string, entities json.RawMessage, keys *Keyboard) error {
-	if !b.Enabled() || messageID == 0 {
+// albumLimit is Telegram's cap on one media group.
+const albumLimit = 10
+
+// Album sends the photos as one swipeable group, as a reply when replyTo is set.
+func (b *Bot) Album(ctx context.Context, photos []string, replyTo int64) error {
+	if !b.Enabled() || len(photos) == 0 {
 		return nil
 	}
-	media := map[string]any{"type": "photo", "media": photo, "caption": caption}
-	if len(entities) > 0 {
-		media["caption_entities"] = entities
+	if len(photos) > albumLimit {
+		photos = photos[:albumLimit]
+	}
+	form := url.Values{"chat_id": {b.Chat}}
+	if replyTo != 0 {
+		form.Set("reply_parameters", fmt.Sprintf(`{"message_id":%d,"allow_sending_without_reply":true}`, replyTo))
+	}
+	if len(photos) == 1 {
+		form.Set("photo", photos[0])
+		return b.call(ctx, "sendPhoto", form)
+	}
+	media := make([]map[string]string, 0, len(photos))
+	for _, photo := range photos {
+		media = append(media, map[string]string{"type": "photo", "media": photo})
 	}
 	encoded, err := json.Marshal(media)
 	if err != nil {
 		return err
 	}
-	form := url.Values{
-		"chat_id":    {b.Chat},
-		"message_id": {strconv.FormatInt(messageID, 10)},
-		"media":      {string(encoded)},
-	}
-	if err := withKeys(form, keys); err != nil {
-		return err
-	}
-	return b.call(ctx, "editMessageMedia", form)
+	form.Set("media", string(encoded))
+	return b.call(ctx, "sendMediaGroup", form)
 }
 
 const noticeLimit = 200
