@@ -433,14 +433,58 @@ func spamListing() wallapop.SearchItem {
 	return item
 }
 
+// oldListingKeys are the buttons of alerts sent before the single 🔕 Silenciar.
+func oldListingKeys(search string, item wallapop.SearchItem) *telegram.Keyboard {
+	return &telegram.Keyboard{Rows: [][]telegram.Button{
+		{{Text: "🔗 Ver anuncio", URL: item.URL()}, {Text: "🔕 Silenciar búsqueda", Data: buttonMute + search}},
+		{{Text: "📷 3 fotos", Data: buttonAlbum + item.ID}, askSeller(item.UserID)},
+	}}
+}
+
+func TestOneSilenceButtonAsksSearchOrSeller(t *testing.T) {
+	b := newBot(t)
+	ctx := context.Background()
+	search, _ := addSearch(ctx, b.cfg, b.people, ownerChat, motos, "Motos")
+	item := spamListing()
+	keys := listingKeys(watch.Search{ID: search.ID, Name: search.Name}, item)
+	share, _ := url.Parse(keys.Rows[0][1].URL)
+	if len(keys.Rows) != 2 || len(keys.Rows[1]) != 1 || share.Query().Get("url") != item.URL() || strings.Contains(share.RawQuery, "+") {
+		t.Fatalf("the listing has %+v", keys.Rows)
+	}
+
+	_, open, _ := b.onPress(ctx, pressOn(keys, keys.Rows[1][0].Data))
+	if len(open.Rows) != 3 || open.Rows[0][1].URL != keys.Rows[0][1].URL || len(open.Rows[1]) != 2 {
+		t.Fatalf("the choice is %+v", open.Rows)
+	}
+	_, back, _ := b.onPress(ctx, pressOn(open, open.Rows[2][0].Data))
+	if len(back.Rows) != 2 || back.Rows[1][0].Data != keys.Rows[1][0].Data {
+		t.Fatalf("Cancelar left %+v", back.Rows)
+	}
+
+	_, lengths, _ := b.onPress(ctx, pressOn(open, open.Rows[1][1].Data))
+	if len(lengths.Rows) != 3 || len(lengths.Rows[1]) != len(silences) {
+		t.Fatalf("the lengths are %+v", lengths.Rows)
+	}
+	_, done, _ := b.onPress(ctx, pressOn(lengths, lengths.Rows[1][1].Data))
+	user, _ := b.people.Get(ownerChat)
+	if !user.SellerMuted(item.UserID, time.Now().Add(6*24*time.Hour)) || user.SellerMuted(item.UserID, time.Now().Add(8*24*time.Hour)) {
+		t.Fatalf("muted %v", user.MutedSellers)
+	}
+	if len(done.Rows) != 2 || done.Rows[0][0].URL != item.URL() || !strings.Contains(done.Rows[1][0].Text, "1 semana") {
+		t.Fatalf("after the seller %+v", done.Rows)
+	}
+
+	_, done, _ = b.onPress(ctx, pressOn(open, open.Rows[1][0].Data))
+	if got, _ := b.people.Search(ownerChat, search.ID); !got.Muted || len(done.Rows) != 2 || !strings.Contains(done.Rows[1][0].Text, "Motos silenciada") {
+		t.Fatalf("after the search %+v %+v", got, done.Rows)
+	}
+}
+
 func TestASellerIsSilencedForAWhile(t *testing.T) {
 	b := newBot(t)
 	ctx := context.Background()
 	item := spamListing()
-	keys := listingKeys(watch.Search{ID: "s1", Name: "escape xsr 900"}, item)
-	if len(keys.Rows) != 2 || keys.Rows[1][0].Text != "📷 3 fotos" || !sellerButton(keys.Rows[1][1]) {
-		t.Fatalf("the listing has %+v", keys.Rows)
-	}
+	keys := oldListingKeys("s1", item)
 
 	_, asked, _ := b.onPress(ctx, pressOn(keys, buttonAskSeller+item.UserID))
 	if asked.Rows[0][0].URL != item.URL() || len(asked.Rows) != 3 {
@@ -500,8 +544,8 @@ func TestThePhotosArriveAsOneAlbum(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	keys := listingKeys(watch.Search{ID: "s1", Name: "escape"}, item)
-	for _, data := range []string{keys.Rows[1][0].Data, buttonPhoto + item.ID + ":1"} {
+	keys := oldListingKeys("s1", item)
+	for _, data := range []string{buttonAlbum + item.ID, buttonPhoto + item.ID + ":1"} {
 		notice, _, err := b.onPress(context.Background(), pressOn(keys, data))
 		if err != nil || !strings.Contains(notice, "3 fotos") {
 			t.Fatalf("%s answered %q, %v", data, notice, err)
