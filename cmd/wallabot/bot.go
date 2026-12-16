@@ -463,6 +463,9 @@ func (b *botState) onPress(ctx context.Context, press commands.Press) (string, *
 	}
 
 	switch verb {
+	case buttonSilence, buttonSilenceBack, buttonSilenceSeller, buttonSilenceSearch, buttonSilenceFor:
+		return b.onSilence(press, verb, arg)
+
 	case buttonPanel:
 		notice, err := b.onPanel(ctx, press, arg)
 		return notice, nil, err
@@ -610,24 +613,6 @@ func (b *botState) check(ctx context.Context, chat, id string) (string, error) {
 		text += " - ⚠️ " + res.Failures[0].Error
 	}
 	return text, nil
-}
-
-func listingKeys(search watch.Search, item wallapop.SearchItem) *telegram.Keyboard {
-	keys := &telegram.Keyboard{Rows: [][]telegram.Button{{
-		{Text: "🔗 Ver anuncio", URL: item.URL()},
-		{Text: "🔕 Silenciar búsqueda", Data: buttonMute + search.ID},
-	}}}
-	var more []telegram.Button
-	if photos := len(item.Photos()); photos > 1 {
-		more = append(more, telegram.Button{Text: fmt.Sprintf("📷 %d fotos", photos), Data: buttonAlbum + item.ID})
-	}
-	if item.UserID != "" {
-		more = append(more, askSeller(item.UserID))
-	}
-	if len(more) > 0 {
-		keys.Rows = append(keys.Rows, more)
-	}
-	return keys
 }
 
 func askSeller(seller string) telegram.Button {
