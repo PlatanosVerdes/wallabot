@@ -64,7 +64,7 @@ var silences = []silence{
 	{"d", "1 día", 24 * time.Hour},
 	{"w", "1 semana", 7 * 24 * time.Hour},
 	{"m", "1 mes", 30 * 24 * time.Hour},
-	{"f", "siempre", 0},
+	{"f", "♾️", 0},
 }
 
 // botState shows each chat its own searches only: nothing of other chats or the owner's account.
@@ -338,7 +338,7 @@ func left(until, now time.Time) string {
 	d := until.Sub(now)
 	switch {
 	case until.IsZero():
-		return "siempre"
+		return "♾️"
 	case d < time.Hour:
 		return "menos de 1 h"
 	case d < 48*time.Hour:
