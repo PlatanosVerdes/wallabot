@@ -611,10 +611,11 @@ func TestHeldListingsWaitForAYes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := map[string]string{buttonSendHeld: "1 enviado", buttonDropHeld: "no te los mando"}[answer]
+		want := map[string]string{buttonSendHeld: "te los mando", buttonDropHeld: "no te los mando"}[answer]
 		if !strings.Contains(keys.Rows[0][0].Text, want) {
 			t.Fatalf("%s left %+v", answer, keys.Rows)
 		}
+		b.work.Wait()
 		seen, _ = watch.LoadSeen(userDir(b.cfg, ownerChat))
 		if queue := seen.Queue(map[string]bool{search.ID: true}); len(queue) != 0 {
 			t.Fatalf("%s kept %d in the queue", answer, len(queue))

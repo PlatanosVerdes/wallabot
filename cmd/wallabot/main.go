@@ -184,6 +184,7 @@ func cmdServe(cfg config.Config, log *slog.Logger, args []string) error {
 			go serveStats(cfg.StatsAddr, rec, cfg.BotName, people, log)
 		}
 		listener.Commands = b.commands(listener)
+		go b.resume(ctx)
 		go func() {
 			if err := listener.Serve(ctx); err != nil {
 				log.Error("the bot stopped listening", "err", err)
@@ -418,6 +419,11 @@ func runWatch(ctx context.Context, cfg config.Config, people *users.Store, log *
 		userOpt := opt
 		// Read live, so a seller silenced while this round is sending stops at the next listing.
 		userOpt.MutedSeller = mutedSeller(people, user.Chat)
+		if !r.DryRun {
+			userOpt.MuteSeller = func(seller string) error {
+				return people.MuteSeller(user.Chat, seller, time.Time{}, time.Now())
+			}
+		}
 		res := watch.Run(ctx, catalogue, seen, searches, notify, userOpt, log)
 		res.Silenced = silenced
 		for i := range res.New {
@@ -464,8 +470,9 @@ func watched(user users.User, picked string) ([]watch.Search, int) {
 
 func mutedSeller(people *users.Store, chat string) func(string) bool {
 	return func(seller string) bool {
-		current, _ := people.Get(chat)
-		return current.SellerMuted(seller, time.Now())
+		current, ok := people.Get(chat)
+		// A chat that left during the round gets nothing more.
+		return !ok || current.SellerMuted(seller, time.Now())
 	}
 }
 
@@ -486,6 +493,10 @@ func (m *messenger) Held(ctx context.Context, count int) error {
 
 func (m *messenger) Bulk(ctx context.Context, search watch.Search, sellers []watch.BulkSeller) error {
 	return m.bot.Text(ctx, bulkText(search, sellers), bulkKeys(search, sellers))
+}
+
+func (m *messenger) Ignored(ctx context.Context, search watch.Search, sellers []watch.BulkSeller) error {
+	return m.bot.Text(ctx, ignoredText(search, sellers), ignoredKeys(sellers))
 }
 
 type printer struct{ chat string }
@@ -515,6 +526,12 @@ func (p printer) Held(_ context.Context, count int) error {
 func (p printer) Bulk(_ context.Context, search watch.Search, sellers []watch.BulkSeller) error {
 	fmt.Println("--- to", p.chat)
 	fmt.Println(bulkText(search, sellers))
+	return nil
+}
+
+func (p printer) Ignored(_ context.Context, search watch.Search, sellers []watch.BulkSeller) error {
+	fmt.Println("--- to", p.chat)
+	fmt.Println(ignoredText(search, sellers))
 	return nil
 }
 

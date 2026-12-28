@@ -2,6 +2,7 @@
 package watch
 
 import (
+	"bytes"
 	"encoding/json"
 	"math"
 	"os"
@@ -297,10 +298,14 @@ func (s *Seen) Prune(ttl time.Duration, now time.Time) {
 	s.reindex()
 }
 
+// Save writes nothing when nothing changed: most rounds bring no news, and the file sits on an SD card.
 func (s *Seen) Save() error {
-	raw, err := json.MarshalIndent(s, "", "  ")
+	raw, err := json.Marshal(s)
 	if err != nil {
 		return err
+	}
+	if old, err := os.ReadFile(s.path); err == nil && bytes.Equal(old, raw) {
+		return nil
 	}
 	tmp := s.path + ".tmp"
 	if err := os.WriteFile(tmp, raw, 0o644); err != nil {

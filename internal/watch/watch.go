@@ -35,6 +35,8 @@ type Options struct {
 	MutedSeller func(userID string) bool
 	// BulkSeller is how many listings in one search make the bot ask about a seller first; zero never asks.
 	BulkSeller int
+	// MuteSeller silences a bulk seller whose question was ignored twice; nil keeps waiting.
+	MuteSeller func(userID string) error
 	// OnlySeller makes SendQueue send that seller's listings and leave the rest.
 	OnlySeller string
 }
@@ -53,6 +55,8 @@ type Notifier interface {
 	Held(ctx context.Context, count int) error
 	// Bulk asks whether to keep announcing sellers who flood a search.
 	Bulk(ctx context.Context, search Search, sellers []BulkSeller) error
+	// Ignored tells which sellers were silenced after two questions without an answer.
+	Ignored(ctx context.Context, search Search, sellers []BulkSeller) error
 }
 
 type Failure struct {
@@ -197,7 +201,7 @@ func Run(ctx context.Context, client Searcher, seen *Seen, searches []Search, no
 		// Oldest first, so Telegram gets them in the order they were posted.
 		sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt < items[j].CreatedAt })
 
-		counts := seen.sellerCounts(search.Name)
+		counts := seen.sellerCounts(search)
 		for _, item := range items {
 			if item.UserID != "" && !seen.Known(item.ID) {
 				counts[item.UserID]++
@@ -205,15 +209,13 @@ func Run(ctx context.Context, client Searcher, seen *Seen, searches []Search, no
 		}
 		// hold keeps a bulk seller's listing aside until the chat answers about them.
 		hold := func(item wallapop.SearchItem) bool {
-			if opt.BulkSeller <= 0 || counts[item.UserID] <= opt.BulkSeller {
+			if opt.BulkSeller <= 0 || seen.Bulk[bulkKey(search.ID, item.UserID)] == bulkAnswered {
 				return false
 			}
-			switch seen.Bulk[bulkKey(search.ID, item.UserID)] {
-			case bulkAnswered:
+			if counts[item.UserID] <= opt.BulkSeller && !seen.bulkPending(search.ID, item.UserID) {
 				return false
-			case "":
-				seen.setBulk(search.ID, item.UserID, bulkToAsk)
 			}
+			seen.noteBulk(search.ID, item.UserID, now)
 			log.Info("bulk seller", "title", item.Title, "seller", item.UserID, "listings", counts[item.UserID], "search", search.Name)
 			seen.Hold(item, search.ID)
 			res.FromBulkSellers++
@@ -285,19 +287,41 @@ func Run(ctx context.Context, client Searcher, seen *Seen, searches []Search, no
 				announce(search, item)
 			}
 		}
-		if sellers := seen.bulkToAsk(search.ID, counts); len(sellers) > 0 && notify != nil {
+		for _, item := range items {
+			seen.tag(item.ID, search.ID)
+		}
+		if sellers := seen.bulkIn(search.ID, counts, bulkToAsk, bulkToRepeat); len(sellers) > 0 && notify != nil {
 			if err := notify.Bulk(ctx, search, sellers); err != nil {
 				log.Error("could not ask about the bulk sellers", "search", search.Name, "err", err)
 				res.Failures = append(res.Failures, Failure{Search: search.Name, Error: err.Error()})
 			} else {
 				for _, seller := range sellers {
-					seen.setBulk(search.ID, seller.ID, bulkAsked)
+					seen.markAsked(search.ID, seller.ID, now)
+				}
+			}
+		}
+		if sellers := seen.bulkIn(search.ID, counts, bulkIgnored); len(sellers) > 0 && notify != nil && opt.MuteSeller != nil {
+			var done []BulkSeller
+			for _, seller := range sellers {
+				if err := opt.MuteSeller(seller.ID); err != nil {
+					log.Error("could not silence an ignored seller", "seller", seller.ID, "err", err)
+					continue
+				}
+				log.Info("ignored seller muted", "seller", seller.ID, "listings", seller.Count, "search", search.Name)
+				seen.AnswerBulk(search.ID, seller.ID, true)
+				done = append(done, seller)
+			}
+			if len(done) > 0 {
+				if err := notify.Ignored(ctx, search, done); err != nil {
+					log.Error("could not tell about the ignored sellers", "search", search.Name, "err", err)
+					res.Failures = append(res.Failures, Failure{Search: search.Name, Error: err.Error()})
 				}
 			}
 		}
 		seen.MarkWatched(search.ID, now)
 	}
 
+	seen.trimWaiting()
 	res.Held = heldNow
 	if !opt.DryRun {
 		res.Held = len(seen.Queue(ids))
@@ -356,6 +380,10 @@ func SendQueue(ctx context.Context, client Searcher, seen *Seen, searches []Sear
 	}
 	left := false
 	for _, rec := range seen.Queue(ids) {
+		// Released and then not sent, a listing would be lost.
+		if ctx.Err() != nil {
+			break
+		}
 		if opt.OnlySeller != "" && rec.UserID != opt.OnlySeller {
 			continue
 		}
@@ -384,17 +412,21 @@ func SendQueue(ctx context.Context, client Searcher, seen *Seen, searches []Sear
 	return res
 }
 
-// DropQueue forgets the held listings of the given searches and answers how many there were.
-func DropQueue(seen *Seen, searches []Search) (int, error) {
+// DropQueue forgets the held listings of the given searches seen up to a time, and answers how many there were.
+func DropQueue(seen *Seen, searches []Search, until time.Time) (int, error) {
 	ids := make(map[string]bool, len(searches))
 	for _, search := range searches {
 		ids[search.ID] = true
 	}
-	queue := seen.Queue(ids)
-	for _, rec := range queue {
+	dropped := 0
+	for _, rec := range seen.Queue(ids) {
+		if rec.FirstSeen.After(until) {
+			continue
+		}
 		seen.Release(rec.ID)
+		dropped++
 	}
-	return len(queue), seen.Save()
+	return dropped, seen.Save()
 }
 
 func photoURLs(item wallapop.SearchItem) []string {

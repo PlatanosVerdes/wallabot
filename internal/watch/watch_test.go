@@ -23,6 +23,7 @@ type recorder struct {
 	said     []string
 	bulk     []string
 	bulkErr  error
+	ignored  []string
 }
 
 func (r *recorder) Listing(_ context.Context, search Search, item wallapop.SearchItem) error {
@@ -45,6 +46,13 @@ func (r *recorder) Bulk(_ context.Context, search Search, sellers []BulkSeller) 
 		r.bulk = append(r.bulk, fmt.Sprintf("%s|%s|%d", search.Name, seller.ID, seller.Count))
 	}
 	return r.bulkErr
+}
+
+func (r *recorder) Ignored(_ context.Context, _ Search, sellers []BulkSeller) error {
+	for _, seller := range sellers {
+		r.ignored = append(r.ignored, seller.ID)
+	}
+	return nil
 }
 
 type fakeWallapop struct {
@@ -232,7 +240,7 @@ func TestANoEmptiesTheQueue(t *testing.T) {
 		newItem("b", "Silla azul", 30, time.Minute, fake.photo("b")))
 	Run(context.Background(), client, seen, searches, notify, opt, quiet())
 
-	if dropped, err := DropQueue(seen, searches); err != nil || dropped != 1 {
+	if dropped, err := DropQueue(seen, searches, time.Now()); err != nil || dropped != 1 {
 		t.Fatalf("dropped %d, %v", dropped, err)
 	}
 	if SendQueue(context.Background(), client, seen, searches, notify, opt, quiet()); len(notify.listings) != 1 {
