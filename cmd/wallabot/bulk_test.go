@@ -64,14 +64,38 @@ func TestTheBulkQuestionIsAnsweredPerSeller(t *testing.T) {
 	}
 }
 
+func TestTheLongestQuestionIsStillShort(t *testing.T) {
+	var sellers []watch.BulkSeller
+	for range 5 {
+		sellers = append(sellers, watch.BulkSeller{ID: "a", Title: strings.Repeat("largo ", 40), URL: "https://x/a", Count: 999})
+	}
+	search := watch.Search{Name: strings.Repeat("nombre ", 40)}
+	for _, text := range []string{bulkText(search, sellers), ignoredText(search, sellers)} {
+		if lines := strings.Count(text, "\n") + 1; lines > 9 || len([]rune(text)) > 500 {
+			t.Fatalf("%d lines, %d characters:\n%s", lines, len([]rune(text)), text)
+		}
+	}
+}
+
+func TestAnIgnoredSellerComesBackWithOneTap(t *testing.T) {
+	b := newBot(t)
+	_ = b.people.MuteSeller(ownerChat, "shop", time.Time{}, time.Now())
+	keys := ignoredKeys([]watch.BulkSeller{{ID: "shop"}})
+	_, after, err := b.onPress(context.Background(), pressOn(keys, keys.Rows[0][0].Data))
+	user, _ := b.people.Get(ownerChat)
+	if err != nil || user.SellerMuted("shop", time.Now()) || !strings.Contains(after.Rows[0][0].Text, "Avisando") {
+		t.Fatalf("left %+v, %v, %v", after, user.MutedSellers, err)
+	}
+}
+
 func TestTheBulkQuestionReadsWellForOneAndForMany(t *testing.T) {
 	search := watch.Search{ID: "s1", Name: "escape <xsr>"}
 	one := []watch.BulkSeller{{ID: "a", Title: "Escape Arrow", URL: "https://x/a", City: "Madrid", Count: 249}}
-	if text := bulkText(search, one); !strings.Contains(text, "tiene 249 anuncios en escape &lt;xsr&gt;") || !strings.Contains(text, "¿Lo silencio?") {
+	if text := bulkText(search, one); !strings.Contains(text, "Muchos anuncios en escape &lt;xsr&gt;") || !strings.Contains(text, "¿Lo silencio?") {
 		t.Fatal(text)
 	}
 	many := append(one, watch.BulkSeller{ID: "b", Title: "Tubo", URL: "https://x/b", Count: 55})
-	if text := bulkText(search, many); !strings.Contains(text, "2. <a") || !strings.Contains(text, "55 anuncios") || !strings.Contains(text, "¿Los silencio?") {
+	if text := bulkText(search, many); !strings.Contains(text, "2. <a") || !strings.Contains(text, "(55)") || !strings.Contains(text, "¿Los silencio?") {
 		t.Fatal(text)
 	}
 }

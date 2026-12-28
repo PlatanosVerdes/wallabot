@@ -35,6 +35,8 @@ type Options struct {
 	MutedSeller func(userID string) bool
 	// BulkSeller is how many listings in one search make the bot ask about a seller first; zero never asks.
 	BulkSeller int
+	// MuteSeller silences a bulk seller whose question was ignored twice; nil keeps waiting.
+	MuteSeller func(userID string) error
 	// OnlySeller makes SendQueue send that seller's listings and leave the rest.
 	OnlySeller string
 }
@@ -53,6 +55,8 @@ type Notifier interface {
 	Held(ctx context.Context, count int) error
 	// Bulk asks whether to keep announcing sellers who flood a search.
 	Bulk(ctx context.Context, search Search, sellers []BulkSeller) error
+	// Ignored tells which sellers were silenced after two questions without an answer.
+	Ignored(ctx context.Context, search Search, sellers []BulkSeller) error
 }
 
 type Failure struct {
@@ -286,19 +290,38 @@ func Run(ctx context.Context, client Searcher, seen *Seen, searches []Search, no
 		for _, item := range items {
 			seen.tag(item.ID, search.ID)
 		}
-		if sellers := seen.bulkToAsk(search.ID, counts); len(sellers) > 0 && notify != nil {
+		if sellers := seen.bulkIn(search.ID, counts, bulkToAsk, bulkToRepeat); len(sellers) > 0 && notify != nil {
 			if err := notify.Bulk(ctx, search, sellers); err != nil {
 				log.Error("could not ask about the bulk sellers", "search", search.Name, "err", err)
 				res.Failures = append(res.Failures, Failure{Search: search.Name, Error: err.Error()})
 			} else {
 				for _, seller := range sellers {
-					seen.setBulk(search.ID, seller.ID, bulkAsked+now.Format(time.RFC3339))
+					seen.markAsked(search.ID, seller.ID, now)
+				}
+			}
+		}
+		if sellers := seen.bulkIn(search.ID, counts, bulkIgnored); len(sellers) > 0 && notify != nil && opt.MuteSeller != nil {
+			var done []BulkSeller
+			for _, seller := range sellers {
+				if err := opt.MuteSeller(seller.ID); err != nil {
+					log.Error("could not silence an ignored seller", "seller", seller.ID, "err", err)
+					continue
+				}
+				log.Info("ignored seller muted", "seller", seller.ID, "listings", seller.Count, "search", search.Name)
+				seen.AnswerBulk(search.ID, seller.ID, true)
+				done = append(done, seller)
+			}
+			if len(done) > 0 {
+				if err := notify.Ignored(ctx, search, done); err != nil {
+					log.Error("could not tell about the ignored sellers", "search", search.Name, "err", err)
+					res.Failures = append(res.Failures, Failure{Search: search.Name, Error: err.Error()})
 				}
 			}
 		}
 		seen.MarkWatched(search.ID, now)
 	}
 
+	seen.trimWaiting()
 	res.Held = heldNow
 	if !opt.DryRun {
 		res.Held = len(seen.Queue(ids))

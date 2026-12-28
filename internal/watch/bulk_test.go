@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"testing"
 	"time"
 )
@@ -123,17 +124,76 @@ func TestZeroNeverAsks(t *testing.T) {
 	}
 }
 
-// The message may have been deleted, and its listings must not wait unseen for ever.
-func TestAnIgnoredQuestionIsRepeatedAfterAWeek(t *testing.T) {
-	fake, run, opt, seen := flooded(t)
-	fake.post("n1", "colector largo", "shop", 700)
-	notify := &recorder{}
-	run(notify, opt)
-	seen.setBulk("s1", "shop", bulkAsked+time.Now().Add(-8*24*time.Hour).Format(time.RFC3339))
-	fake.post("n2", "racor inox", "shop", 900)
-	run(notify, opt)
-	if len(notify.bulk) != 2 || len(notify.listings) != 0 {
-		t.Fatalf("asked %v, announced %v", notify.bulk, notify.listings)
+func TestTwoIgnoredQuestionsSilenceTheSeller(t *testing.T) {
+	for _, first := range []string{"asked", bulkAsked + time.Now().Add(-8*24*time.Hour).Format(time.RFC3339)} {
+		fake, run, opt, seen := flooded(t)
+		muted := map[string]bool{}
+		opt.MutedSeller = func(seller string) bool { return muted[seller] }
+		opt.MuteSeller = func(seller string) error { muted[seller] = true; return nil }
+		notify := &recorder{}
+		fake.post("n1", "colector largo", "shop", 700)
+		run(notify, opt)
+
+		seen.setBulk("s1", "shop", first)
+		fake.post("n2", "racor inox", "shop", 900)
+		run(notify, opt)
+		fake.post("n3", "abrazadera doble", "shop", 1200)
+		run(notify, opt)
+		if len(notify.bulk) != 2 || len(notify.ignored) != 0 {
+			t.Fatalf("asked %v, silenced %v within the second week", notify.bulk, notify.ignored)
+		}
+
+		seen.setBulk("s1", "shop", bulkRepeated+time.Now().Add(-8*24*time.Hour).Format(time.RFC3339))
+		fake.post("n4", "tuerca fina", "shop", 1500)
+		run(notify, opt)
+		if len(notify.ignored) != 1 || !muted["shop"] || len(notify.bulk) != 2 || len(notify.listings) != 0 {
+			t.Fatalf("silenced %v, asked %v, announced %v", notify.ignored, notify.bulk, notify.listings)
+		}
+		for _, rec := range seen.Records {
+			if rec.Waiting != nil {
+				t.Fatalf("%s is still kept", rec.Title)
+			}
+		}
+
+		muted["shop"] = false
+		fake.post("n5", "muelle corto", "shop", 1900)
+		run(notify, opt)
+		if len(notify.listings) != 1 || len(notify.bulk) != 2 {
+			t.Fatalf("once back: announced %v, asked %v", notify.listings, notify.bulk)
+		}
+	}
+}
+
+func TestWhatWaitsIsBounded(t *testing.T) {
+	seen, _ := LoadSeen(t.TempDir())
+	now := time.Now()
+	for s := range 10 {
+		for i := range 50 {
+			it := newItem(fmt.Sprintf("%d-%d", s, i), "tubo", 100, 0, "")
+			it.UserID = fmt.Sprintf("shop%d", s)
+			seen.Add(it, nil, "escape", now.Add(time.Duration(i)*time.Minute))
+			seen.Hold(it, "s1")
+		}
+	}
+	seen.trimWaiting()
+	queue, perSeller := seen.Queue(map[string]bool{"s1": true}), map[string]int{}
+	for _, rec := range queue {
+		perSeller[rec.UserID]++
+	}
+	if len(queue) != waitingPerChat || perSeller["shop0"] > waitingPerSeller || !seen.Records[49].FirstSeen.Equal(queue[len(queue)-1].FirstSeen) {
+		t.Fatalf("%d waiting, %v per seller", len(queue), perSeller)
+	}
+}
+
+func TestAQuietRoundWritesNothing(t *testing.T) {
+	_, run, opt, seen := flooded(t)
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(seen.path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	run(&recorder{}, opt)
+	if info, _ := os.Stat(seen.path); time.Since(info.ModTime()) < time.Minute {
+		t.Fatal("the file was written again with nothing new")
 	}
 }
 

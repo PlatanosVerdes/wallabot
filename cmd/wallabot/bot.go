@@ -772,7 +772,7 @@ func (b *botState) onHeld(ctx context.Context, press commands.Press, send bool) 
 	case len(seen.Queue(ids)) == 0:
 		return "", &telegram.Keyboard{Rows: [][]telegram.Button{{telegram.Off("Ya no queda ninguno")}}}, nil
 	case send && len(seen.Queue(active)) == 0:
-		return "Tienes esa búsqueda silenciada. Actívala y vuelve a pulsar Sí", nil, nil
+		return "Primero activa esa búsqueda", nil, nil
 	case send:
 		outcome, instead = "Vale, te los mando", buttonDropHeld
 	}

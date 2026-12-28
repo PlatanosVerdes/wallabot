@@ -419,6 +419,11 @@ func runWatch(ctx context.Context, cfg config.Config, people *users.Store, log *
 		userOpt := opt
 		// Read live, so a seller silenced while this round is sending stops at the next listing.
 		userOpt.MutedSeller = mutedSeller(people, user.Chat)
+		if !r.DryRun {
+			userOpt.MuteSeller = func(seller string) error {
+				return people.MuteSeller(user.Chat, seller, time.Time{}, time.Now())
+			}
+		}
 		res := watch.Run(ctx, catalogue, seen, searches, notify, userOpt, log)
 		res.Silenced = silenced
 		for i := range res.New {
@@ -490,6 +495,10 @@ func (m *messenger) Bulk(ctx context.Context, search watch.Search, sellers []wat
 	return m.bot.Text(ctx, bulkText(search, sellers), bulkKeys(search, sellers))
 }
 
+func (m *messenger) Ignored(ctx context.Context, search watch.Search, sellers []watch.BulkSeller) error {
+	return m.bot.Text(ctx, ignoredText(search, sellers), ignoredKeys(sellers))
+}
+
 type printer struct{ chat string }
 
 func (p printer) Listing(_ context.Context, search watch.Search, item wallapop.SearchItem) error {
@@ -517,6 +526,12 @@ func (p printer) Held(_ context.Context, count int) error {
 func (p printer) Bulk(_ context.Context, search watch.Search, sellers []watch.BulkSeller) error {
 	fmt.Println("--- to", p.chat)
 	fmt.Println(bulkText(search, sellers))
+	return nil
+}
+
+func (p printer) Ignored(_ context.Context, search watch.Search, sellers []watch.BulkSeller) error {
+	fmt.Println("--- to", p.chat)
+	fmt.Println(ignoredText(search, sellers))
 	return nil
 }
 
