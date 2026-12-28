@@ -192,7 +192,7 @@ func (b *botState) homePanel(chat, note string) panel {
 	}
 	return panel{text: t.String(), keys: &telegram.Keyboard{Rows: [][]telegram.Button{
 		{nav("➕ Nueva búsqueda", viewNew), nav("📋 Mis búsquedas", viewList)},
-		{nav("🔄 Buscar ahora", viewCheck), nav("Vendedores", viewSellers)},
+		{nav("🔄 Buscar ahora", viewCheck), nav("👤 Vendedores", viewSellers)},
 		{nav("❓ Ayuda", viewHelp)},
 	}}}
 }
@@ -216,7 +216,7 @@ func (b *botState) listPanel(chat, note string) panel {
 		keys.Rows = append(keys.Rows, []telegram.Button{nav("➕ Nueva búsqueda", viewNew)})
 	}
 	if muted := user.MutedSellerCount(time.Now()); muted > 0 {
-		keys.Rows = append(keys.Rows, []telegram.Button{nav(fmt.Sprintf("Vendedores silenciados (%d)", muted), viewSellers)})
+		keys.Rows = append(keys.Rows, []telegram.Button{nav(fmt.Sprintf("👤 Vendedores silenciados (%d)", muted), viewSellers)})
 	}
 	keys.Rows = append(keys.Rows, menuRow())
 	return panel{text: t.String(), keys: keys}
