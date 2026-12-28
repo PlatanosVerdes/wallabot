@@ -103,7 +103,7 @@ func (b *botState) onSilence(press commands.Press, verb, arg string) (string, *t
 			}
 			b.log.Info("seller muted", "chat", chat, "seller", seller, "for", s.label)
 			return "No te mando nada más de este vendedor " + forHowLong(s),
-				underTop(press, []telegram.Button{telegram.Off("🤫 Vendedor silenciado " + forHowLong(s))}), nil
+				underTop(press, []telegram.Button{telegram.Off("🤫 Vendedor silenciado " + s.label)}), nil
 		}
 	}
 	return "", nil, nil

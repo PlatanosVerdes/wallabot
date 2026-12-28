@@ -740,7 +740,7 @@ func TestSilencedSellersAreListedByWhatTheySell(t *testing.T) {
 
 	list := b.sellersPanel(ownerChat, now).keys
 	if len(list.Rows) != 4 || !strings.Contains(list.Rows[1][0].Text, "30 h: Escape Mivv") ||
-		!strings.Contains(list.Rows[0][0].Text, "siempre: Vendedor other") || list.Rows[3][0].Data != buttonPanel+viewHome {
+		!strings.Contains(list.Rows[0][0].Text, "♾️: Vendedor other") || list.Rows[3][0].Data != buttonPanel+viewHome {
 		t.Fatalf("the list is %+v", list.Rows)
 	}
 
