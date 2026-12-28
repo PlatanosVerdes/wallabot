@@ -77,6 +77,9 @@ type botState struct {
 	// In memory on purpose: a question lost to a restart is asked again with the pencil.
 	mu       sync.Mutex
 	renaming map[string]renaming
+
+	// work counts the answers being applied in the background.
+	work sync.WaitGroup
 }
 
 type renaming struct {
@@ -554,11 +557,8 @@ func (b *botState) onPress(ctx context.Context, press commands.Press) (string, *
 		b.log.Info("seller muted", "chat", chat, "seller", seller, "until", until)
 		return "Silenciado " + untilText(until, now), withToggle(press, seller, sellerToggle(seller, b.sellerTitle(chat, seller), until, true, now)), nil
 
-	case buttonSendHeld:
-		return b.sendHeld(ctx, chat)
-
-	case buttonDropHeld:
-		return b.dropHeld(chat)
+	case buttonSendHeld, buttonDropHeld:
+		return b.onHeld(ctx, press, verb == buttonSendHeld)
 
 	case buttonMute:
 		search, err := b.people.SetMuted(chat, arg, true)
@@ -755,35 +755,36 @@ func heldKeys() *telegram.Keyboard {
 	}}}
 }
 
-// sendHeld sends up to a round's worth; the rest is asked about again.
-func (b *botState) sendHeld(ctx context.Context, chat string) (string, *telegram.Keyboard, error) {
-	if !watching.TryLock() {
-		return commands.ErrBusy.Error(), nil, nil
-	}
-	defer watching.Unlock()
-	if _, ok := b.people.Get(chat); !ok {
+// onHeld answers the question about the listings the alert cap held back.
+func (b *botState) onHeld(ctx context.Context, press commands.Press, send bool) (string, *telegram.Keyboard, error) {
+	chat := press.Chat
+	user, ok := b.people.Get(chat)
+	if !ok {
 		return "", nil, users.ErrUnknown
 	}
 	seen, err := watch.LoadSeen(userDir(b.cfg, chat))
 	if err != nil {
 		return "", nil, err
 	}
-	res, err := b.sendQueue(ctx, chat, seen, "")
-	if err != nil {
+	ids := map[string]bool{}
+	for _, search := range user.Searches {
+		ids[search.ID] = true
+	}
+	outcome := "Vale, no te los mando"
+	switch {
+	case len(seen.Queue(ids)) == 0:
+		return "", &telegram.Keyboard{Rows: [][]telegram.Button{{telegram.Off("Ya no queda ninguno")}}}, nil
+	case send:
+		outcome = "Vale, te los mando"
+	}
+	if err := b.later(ctx, chat, press.Data); err != nil {
 		return "", nil, err
 	}
-	if len(res.New) == 0 {
-		return "Ya no queda ninguno", &telegram.Keyboard{Rows: [][]telegram.Button{{telegram.Off("Ya no queda ninguno")}}}, nil
-	}
-	done := fmt.Sprintf("✅ %d enviados", len(res.New))
-	if len(res.New) == 1 {
-		done = "✅ 1 enviado"
-	}
-	return "", &telegram.Keyboard{Rows: [][]telegram.Button{{telegram.Off(done)}}}, nil
+	return "", &telegram.Keyboard{Rows: [][]telegram.Button{{telegram.Off(outcome)}}}, nil
 }
 
 // sendQueue sends the held listings, or only one seller's; the caller holds watching.
-func (b *botState) sendQueue(ctx context.Context, chat string, seen *watch.Seen, seller string) (watch.Result, error) {
+func (b *botState) sendQueue(ctx context.Context, chat string, seen *watch.Seen, seller string) {
 	user, _ := b.people.Get(chat)
 	searches, _ := watched(user, "")
 	var notify watch.Notifier
@@ -793,33 +794,9 @@ func (b *botState) sendQueue(ctx context.Context, chat string, seen *watch.Seen,
 	opt := watch.Options{MaxAlerts: b.cfg.WatchMaxAlerts, MutedSeller: mutedSeller(b.people, chat), OnlySeller: seller}
 	catalogue := watch.NewCatalogue(newClient(b.cfg), b.cfg.WatchMinPause, b.cfg.WatchMaxPause)
 	res := watch.SendQueue(ctx, catalogue, seen, searches, notify, opt, b.log)
-	if len(res.Failures) > 0 {
-		return res, fmt.Errorf("%s", res.Failures[0].Error)
+	for _, failure := range res.Failures {
+		b.log.Error("could not send a held listing", "chat", chat, "search", failure.Search, "err", failure.Error)
 	}
-	return res, nil
-}
-
-func (b *botState) dropHeld(chat string) (string, *telegram.Keyboard, error) {
-	user, ok := b.people.Get(chat)
-	if !ok {
-		return "", nil, users.ErrUnknown
-	}
-	if !watching.TryLock() {
-		return commands.ErrBusy.Error(), nil, nil
-	}
-	defer watching.Unlock()
-	seen, err := watch.LoadSeen(userDir(b.cfg, chat))
-	if err != nil {
-		return "", nil, err
-	}
-	var searches []watch.Search
-	for _, search := range user.Searches {
-		searches = append(searches, watch.Search{ID: search.ID})
-	}
-	if _, err := watch.DropQueue(seen, searches); err != nil {
-		return "", nil, err
-	}
-	return "", &telegram.Keyboard{Rows: [][]telegram.Button{{telegram.Off("Vale, no te los mando")}}}, nil
 }
 
 func sentText(search users.Search, sent []watch.Record, now time.Time) (string, bool) {

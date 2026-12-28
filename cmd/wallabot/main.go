@@ -184,6 +184,7 @@ func cmdServe(cfg config.Config, log *slog.Logger, args []string) error {
 			go serveStats(cfg.StatsAddr, rec, cfg.BotName, people, log)
 		}
 		listener.Commands = b.commands(listener)
+		go b.resume(ctx)
 		go func() {
 			if err := listener.Serve(ctx); err != nil {
 				log.Error("the bot stopped listening", "err", err)

@@ -232,7 +232,7 @@ func TestANoEmptiesTheQueue(t *testing.T) {
 		newItem("b", "Silla azul", 30, time.Minute, fake.photo("b")))
 	Run(context.Background(), client, seen, searches, notify, opt, quiet())
 
-	if dropped, err := DropQueue(seen, searches); err != nil || dropped != 1 {
+	if dropped, err := DropQueue(seen, searches, time.Now()); err != nil || dropped != 1 {
 		t.Fatalf("dropped %d, %v", dropped, err)
 	}
 	if SendQueue(context.Background(), client, seen, searches, notify, opt, quiet()); len(notify.listings) != 1 {

@@ -91,35 +91,31 @@ func bulkAnswered(press commands.Press, outcome string) *telegram.Keyboard {
 
 func (b *botState) onBulk(ctx context.Context, press commands.Press, silence bool, arg string) (string, *telegram.Keyboard, error) {
 	chat := press.Chat
-	id, seller, _ := strings.Cut(arg, ":")
+	id, seller := bulkIDs(arg)
 	if seller == "" {
 		return "", nil, nil
 	}
 	if _, err := b.people.Search(chat, id); err != nil {
 		return err.Error(), nil, nil
 	}
-	if !watching.TryLock() {
-		return commands.ErrBusy.Error(), nil, nil
-	}
-	defer watching.Unlock()
-	seen, err := watch.LoadSeen(userDir(b.cfg, chat))
-	if err != nil {
-		return "", nil, err
-	}
-	seen.AnswerBulk(id, seller, silence)
 	if silence {
+		// The silence itself is read live, even by a round in progress.
 		if err := b.people.MuteSeller(chat, seller, time.Time{}, time.Now()); err != nil {
 			return "", nil, err
 		}
-		if err := seen.Save(); err != nil {
-			return "", nil, err
-		}
+	}
+	if err := b.later(ctx, chat, press.Data); err != nil {
+		return "", nil, err
+	}
+	if silence {
 		b.log.Info("bulk seller muted", "chat", chat, "seller", seller)
 		return "Silenciado. Se reactiva en /vendedores", bulkAnswered(press, "Silenciado"), nil
 	}
 	b.log.Info("bulk seller kept", "chat", chat, "seller", seller)
-	if _, err := b.sendQueue(ctx, chat, seen, seller); err != nil {
-		return "", nil, err
-	}
 	return "Te sigo avisando de este vendedor", bulkAnswered(press, "Te sigo avisando"), nil
+}
+
+func bulkIDs(arg string) (search, seller string) {
+	search, seller, _ = strings.Cut(arg, ":")
+	return search, seller
 }

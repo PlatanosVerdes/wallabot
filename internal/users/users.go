@@ -32,6 +32,14 @@ type User struct {
 	MutedSellers map[string]time.Time `json:"muted_sellers,omitempty"`
 	// Panel is the bot's one menu message in the chat, kept across restarts so a new one replaces it.
 	Panel int64 `json:"panel,omitempty"`
+	// Pending are the answers pressed during a round, applied when it ends.
+	Pending []Pending `json:"pending,omitempty"`
+}
+
+// Pending is the callback data of a pressed button and when it was pressed.
+type Pending struct {
+	Data string    `json:"data"`
+	At   time.Time `json:"at"`
 }
 
 func (u User) SellerMuted(seller string, now time.Time) bool {
@@ -354,6 +362,45 @@ func (s *Store) MuteSeller(chat, seller string, until, now time.Time) error {
 	return s.save()
 }
 
+// AddPending ignores a second press of the same button.
+func (s *Store) AddPending(chat string, pending Pending) error {
+	if err := s.lock(); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	defer s.mu.Unlock()
+	user, ok := s.users[chat]
+	if !ok {
+		return ErrUnknown
+	}
+	for _, other := range user.Pending {
+		if other.Data == pending.Data {
+			return nil
+		}
+	}
+	user.Pending = append(user.Pending, pending)
+	return s.save()
+}
+
+func (s *Store) DonePending(chat string, done Pending) error {
+	if err := s.lock(); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	defer s.mu.Unlock()
+	user, ok := s.users[chat]
+	if !ok {
+		return nil
+	}
+	for i, pending := range user.Pending {
+		if pending.Data == done.Data {
+			user.Pending = append(user.Pending[:i], user.Pending[i+1:]...)
+			return s.save()
+		}
+	}
+	return nil
+}
+
 func (s *Store) SetPanel(chat string, id int64) error {
 	if err := s.lock(); err != nil {
 		s.mu.Unlock()
@@ -425,6 +472,7 @@ func (s *Store) save() error {
 func clone(user *User) User {
 	out := *user
 	out.Searches = append([]Search(nil), user.Searches...)
+	out.Pending = append([]Pending(nil), user.Pending...)
 	if user.MutedSellers != nil {
 		out.MutedSellers = make(map[string]time.Time, len(user.MutedSellers))
 		for seller, until := range user.MutedSellers {

@@ -356,6 +356,10 @@ func SendQueue(ctx context.Context, client Searcher, seen *Seen, searches []Sear
 	}
 	left := false
 	for _, rec := range seen.Queue(ids) {
+		// Released and then not sent, a listing would be lost.
+		if ctx.Err() != nil {
+			break
+		}
 		if opt.OnlySeller != "" && rec.UserID != opt.OnlySeller {
 			continue
 		}
@@ -384,17 +388,21 @@ func SendQueue(ctx context.Context, client Searcher, seen *Seen, searches []Sear
 	return res
 }
 
-// DropQueue forgets the held listings of the given searches and answers how many there were.
-func DropQueue(seen *Seen, searches []Search) (int, error) {
+// DropQueue forgets the held listings of the given searches seen up to a time, and answers how many there were.
+func DropQueue(seen *Seen, searches []Search, until time.Time) (int, error) {
 	ids := make(map[string]bool, len(searches))
 	for _, search := range searches {
 		ids[search.ID] = true
 	}
-	queue := seen.Queue(ids)
-	for _, rec := range queue {
+	dropped := 0
+	for _, rec := range seen.Queue(ids) {
+		if rec.FirstSeen.After(until) {
+			continue
+		}
 		seen.Release(rec.ID)
+		dropped++
 	}
-	return len(queue), seen.Save()
+	return dropped, seen.Save()
 }
 
 func photoURLs(item wallapop.SearchItem) []string {

@@ -46,7 +46,11 @@ func TestTheBulkQuestionIsAnsweredPerSeller(t *testing.T) {
 			raw, _ := json.Marshal(after)
 			t.Fatalf("%s left %s", verb, raw)
 		}
+		b.work.Wait()
 		user, _ = b.people.Get(ownerChat)
+		if len(user.Pending) != 0 {
+			t.Fatalf("%s is still pending", verb)
+		}
 		if user.SellerMuted(item.UserID, time.Now()) != (verb == buttonBulkSilence) {
 			t.Fatalf("%s: muted sellers %v", verb, user.MutedSellers)
 		}
