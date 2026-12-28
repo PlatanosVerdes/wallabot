@@ -33,6 +33,10 @@ type Options struct {
 	DryRun bool
 	// MutedSeller drops a seller's listings in silence; nil mutes nobody.
 	MutedSeller func(userID string) bool
+	// BulkSeller is how many listings in one search make the bot ask about a seller first; zero never asks.
+	BulkSeller int
+	// OnlySeller makes SendQueue send that seller's listings and leave the rest.
+	OnlySeller string
 }
 
 type Search struct {
@@ -47,6 +51,8 @@ type Notifier interface {
 	Cheaper(ctx context.Context, search Search, item wallapop.SearchItem, before float64) error
 	// Held asks whether to send the listings the cap left in the queue.
 	Held(ctx context.Context, count int) error
+	// Bulk asks whether to keep announcing sellers who flood a search.
+	Bulk(ctx context.Context, search Search, sellers []BulkSeller) error
 }
 
 type Failure struct {
@@ -79,12 +85,14 @@ type Result struct {
 	Seeded     int `json:"seeded"`
 	Duplicates int `json:"duplicates"`
 	// FromMutedSellers were dropped because the chat silenced who posted them.
-	FromMutedSellers int       `json:"from_muted_sellers,omitempty"`
-	Cheaper          []Hit     `json:"cheaper,omitempty"`
-	Held             int       `json:"held,omitempty"`
-	New              []Hit     `json:"new,omitempty"`
-	Failures         []Failure `json:"failures,omitempty"`
-	Error            string    `json:"error,omitempty"`
+	FromMutedSellers int `json:"from_muted_sellers,omitempty"`
+	// FromBulkSellers wait for the chat to say whether it wants them.
+	FromBulkSellers int       `json:"from_bulk_sellers,omitempty"`
+	Cheaper         []Hit     `json:"cheaper,omitempty"`
+	Held            int       `json:"held,omitempty"`
+	New             []Hit     `json:"new,omitempty"`
+	Failures        []Failure `json:"failures,omitempty"`
+	Error           string    `json:"error,omitempty"`
 }
 
 func (r *Result) Merge(o Result) {
@@ -95,6 +103,7 @@ func (r *Result) Merge(o Result) {
 	r.Seeded += o.Seeded
 	r.Duplicates += o.Duplicates
 	r.FromMutedSellers += o.FromMutedSellers
+	r.FromBulkSellers += o.FromBulkSellers
 	r.Held += o.Held
 	r.Cheaper = append(r.Cheaper, o.Cheaper...)
 	r.New = append(r.New, o.New...)
@@ -128,6 +137,9 @@ func (r Result) Summary() string {
 	}
 	if r.FromMutedSellers > 0 {
 		msg += fmt.Sprintf(", %d de vendedores silenciados", r.FromMutedSellers)
+	}
+	if r.FromBulkSellers > 0 {
+		msg += fmt.Sprintf(", %d de vendedores por confirmar", r.FromBulkSellers)
 	}
 	if r.Seeded > 0 {
 		msg += fmt.Sprintf(", %d apuntados sin avisar", r.Seeded)
@@ -185,8 +197,35 @@ func Run(ctx context.Context, client Searcher, seen *Seen, searches []Search, no
 		// Oldest first, so Telegram gets them in the order they were posted.
 		sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt < items[j].CreatedAt })
 
+		counts := seen.sellerCounts(search.Name)
+		for _, item := range items {
+			if item.UserID != "" && !seen.Known(item.ID) {
+				counts[item.UserID]++
+			}
+		}
+		// hold keeps a bulk seller's listing aside until the chat answers about them.
+		hold := func(item wallapop.SearchItem) bool {
+			if opt.BulkSeller <= 0 || counts[item.UserID] <= opt.BulkSeller {
+				return false
+			}
+			switch seen.Bulk[bulkKey(search.ID, item.UserID)] {
+			case bulkAnswered:
+				return false
+			case "":
+				seen.setBulk(search.ID, item.UserID, bulkToAsk)
+			}
+			log.Info("bulk seller", "title", item.Title, "seller", item.UserID, "listings", counts[item.UserID], "search", search.Name)
+			seen.Hold(item, search.ID)
+			res.FromBulkSellers++
+			return true
+		}
+
 		for _, item := range items {
 			if muted(item) {
+				// Silenced by another button: the question is moot, and must not hold them back once the silence ends.
+				if seen.bulkPending(search.ID, item.UserID) {
+					seen.AnswerBulk(search.ID, item.UserID, true)
+				}
 				if !seen.Known(item.ID) {
 					log.Info("muted seller", "title", item.Title, "seller", item.UserID, "search", search.Name)
 					res.FromMutedSellers++
@@ -199,7 +238,7 @@ func Run(ctx context.Context, client Searcher, seen *Seen, searches []Search, no
 				if opt.Drop <= 0 || !worth {
 					continue
 				}
-				if full() {
+				if hold(item) || full() {
 					continue
 				}
 				res.Cheaper = append(res.Cheaper, Hit{
@@ -236,6 +275,7 @@ func Run(ctx context.Context, client Searcher, seen *Seen, searches []Search, no
 			switch {
 			case firstPass, opt.MaxAge > 0 && now.Sub(item.Created()) > opt.MaxAge:
 				res.Seeded++
+			case hold(item):
 			case full():
 				heldNow++
 				if !opt.DryRun {
@@ -243,6 +283,16 @@ func Run(ctx context.Context, client Searcher, seen *Seen, searches []Search, no
 				}
 			default:
 				announce(search, item)
+			}
+		}
+		if sellers := seen.bulkToAsk(search.ID, counts); len(sellers) > 0 && notify != nil {
+			if err := notify.Bulk(ctx, search, sellers); err != nil {
+				log.Error("could not ask about the bulk sellers", "search", search.Name, "err", err)
+				res.Failures = append(res.Failures, Failure{Search: search.Name, Error: err.Error()})
+			} else {
+				for _, seller := range sellers {
+					seen.setBulk(search.ID, seller.ID, bulkAsked)
+				}
 			}
 		}
 		seen.MarkWatched(search.ID, now)
@@ -304,8 +354,13 @@ func SendQueue(ctx context.Context, client Searcher, seen *Seen, searches []Sear
 	for _, search := range searches {
 		byID[search.ID], ids[search.ID] = search, true
 	}
+	left := false
 	for _, rec := range seen.Queue(ids) {
+		if opt.OnlySeller != "" && rec.UserID != opt.OnlySeller {
+			continue
+		}
 		if opt.MaxAlerts > 0 && len(res.New) >= opt.MaxAlerts {
+			left = true
 			break
 		}
 		item := *rec.Waiting
@@ -317,7 +372,7 @@ func SendQueue(ctx context.Context, client Searcher, seen *Seen, searches []Sear
 		sendListing(ctx, client, seen, notify, log, &res, byID[rec.SearchID], item, now)
 	}
 	res.Held = len(seen.Queue(ids))
-	if res.Held > 0 && notify != nil {
+	if left && notify != nil {
 		if err := notify.Held(ctx, res.Held); err != nil {
 			log.Error("could not ask about the held listings", "err", err)
 		}

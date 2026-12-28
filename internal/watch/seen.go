@@ -53,6 +53,8 @@ type Record struct {
 type Seen struct {
 	Searches map[string]time.Time `json:"searches"`
 	Records  []Record             `json:"records"`
+	// Bulk maps "<search>:<seller>" to how far the question about a bulk seller got.
+	Bulk map[string]string `json:"bulk,omitempty"`
 
 	path  string
 	index map[string]int
@@ -209,11 +211,11 @@ func (s *Seen) Release(id string) {
 	}
 }
 
-// Queue answers the held listings of the given searches, oldest first.
+// Queue answers the held listings of the given searches, oldest first, without those of an unanswered bulk seller.
 func (s *Seen) Queue(searchIDs map[string]bool) []Record {
 	var queue []Record
 	for _, rec := range s.Records {
-		if rec.Waiting != nil && searchIDs[rec.SearchID] {
+		if rec.Waiting != nil && searchIDs[rec.SearchID] && !s.bulkPending(rec.SearchID, rec.UserID) {
 			queue = append(queue, rec)
 		}
 	}

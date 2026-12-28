@@ -238,7 +238,7 @@ func sellerToggle(seller, title string, until time.Time, muted bool, now time.Ti
 	}
 	if muted {
 		return telegram.Button{
-			Text: "🤫 " + left(until, now) + ": " + title,
+			Text: left(until, now) + ": " + title,
 			Data: buttonUnmuteSeller + seller,
 		}
 	}
@@ -466,6 +466,9 @@ func (b *botState) onPress(ctx context.Context, press commands.Press) (string, *
 	case buttonSilence, buttonSilenceBack, buttonSilenceSeller, buttonSilenceSearch, buttonSilenceFor:
 		return b.onSilence(press, verb, arg)
 
+	case buttonBulkSilence, buttonBulkKeep:
+		return b.onBulk(ctx, press, verb == buttonBulkSilence, arg)
+
 	case buttonPanel:
 		notice, err := b.onPanel(ctx, press, arg)
 		return notice, nil, err
@@ -494,7 +497,7 @@ func (b *botState) onPress(ctx context.Context, press commands.Press) (string, *
 				return "", nil, err
 			}
 			b.log.Info("seller muted", "chat", chat, "seller", seller, "for", s.label)
-			done := [][]telegram.Button{{telegram.Off("🤫 Silenciado " + s.label)}}
+			done := [][]telegram.Button{{telegram.Off("Silenciado " + s.label)}}
 			return "No te mando nada más de este vendedor " + forHowLong(s), withSeller(press, done), nil
 		}
 		return "", nil, nil
@@ -549,7 +552,7 @@ func (b *botState) onPress(ctx context.Context, press commands.Press) (string, *
 			return "", nil, err
 		}
 		b.log.Info("seller muted", "chat", chat, "seller", seller, "until", until)
-		return "🤫 Silenciado " + untilText(until, now), withToggle(press, seller, sellerToggle(seller, b.sellerTitle(chat, seller), until, true, now)), nil
+		return "Silenciado " + untilText(until, now), withToggle(press, seller, sellerToggle(seller, b.sellerTitle(chat, seller), until, true, now)), nil
 
 	case buttonSendHeld:
 		return b.sendHeld(ctx, chat)
@@ -562,7 +565,7 @@ func (b *botState) onPress(ctx context.Context, press commands.Press) (string, *
 		if err != nil {
 			return err.Error(), nil, nil
 		}
-		done := &telegram.Keyboard{Rows: [][]telegram.Button{{telegram.Off("🔕 " + search.Name + " silenciada")}}}
+		done := &telegram.Keyboard{Rows: [][]telegram.Button{{telegram.Off(search.Name + " silenciada")}}}
 		return "Silenciada. Se reactiva en Mis búsquedas", done, nil
 
 	case buttonLeave:
@@ -616,7 +619,7 @@ func (b *botState) check(ctx context.Context, chat, id string) (string, error) {
 }
 
 func askSeller(seller string) telegram.Button {
-	return telegram.Button{Text: "🤫 Vendedor", Data: buttonAskSeller + seller}
+	return telegram.Button{Text: "👤 Vendedor", Data: buttonAskSeller + seller}
 }
 
 func silenceRows(seller string) [][]telegram.Button {
@@ -636,9 +639,13 @@ func forHowLong(s silence) string {
 
 // sellerButton also matches the label an earlier silence left, which has no data.
 func sellerButton(button telegram.Button) bool {
-	// 🙅 is the label of listings sent before 🤫.
-	if button.Disabled != nil && (strings.HasPrefix(button.Text, "🤫") || strings.HasPrefix(button.Text, "🙅")) {
-		return true
+	// Older listings carry their emoji in front of "Silenciado".
+	if button.Disabled != nil {
+		for _, label := range []string{"Silenciado ", "🤫", "🙅"} {
+			if strings.HasPrefix(button.Text, label) {
+				return true
+			}
+		}
 	}
 	for _, verb := range []string{buttonAskSeller, buttonMuteSeller, buttonKeepSeller} {
 		if strings.HasPrefix(button.Data, verb) {
@@ -754,24 +761,16 @@ func (b *botState) sendHeld(ctx context.Context, chat string) (string, *telegram
 		return commands.ErrBusy.Error(), nil, nil
 	}
 	defer watching.Unlock()
-	user, ok := b.people.Get(chat)
-	if !ok {
+	if _, ok := b.people.Get(chat); !ok {
 		return "", nil, users.ErrUnknown
 	}
 	seen, err := watch.LoadSeen(userDir(b.cfg, chat))
 	if err != nil {
 		return "", nil, err
 	}
-	searches, _ := watched(user, "")
-	var notify watch.Notifier
-	if b.bot != nil {
-		notify = &messenger{bot: b.bot.To(chat)}
-	}
-	opt := watch.Options{MaxAlerts: b.cfg.WatchMaxAlerts, MutedSeller: mutedSeller(b.people, chat)}
-	catalogue := watch.NewCatalogue(newClient(b.cfg), b.cfg.WatchMinPause, b.cfg.WatchMaxPause)
-	res := watch.SendQueue(ctx, catalogue, seen, searches, notify, opt, b.log)
-	if len(res.Failures) > 0 {
-		return "", nil, fmt.Errorf("%s", res.Failures[0].Error)
+	res, err := b.sendQueue(ctx, chat, seen, "")
+	if err != nil {
+		return "", nil, err
 	}
 	if len(res.New) == 0 {
 		return "Ya no queda ninguno", &telegram.Keyboard{Rows: [][]telegram.Button{{telegram.Off("Ya no queda ninguno")}}}, nil
@@ -781,6 +780,23 @@ func (b *botState) sendHeld(ctx context.Context, chat string) (string, *telegram
 		done = "✅ 1 enviado"
 	}
 	return "", &telegram.Keyboard{Rows: [][]telegram.Button{{telegram.Off(done)}}}, nil
+}
+
+// sendQueue sends the held listings, or only one seller's; the caller holds watching.
+func (b *botState) sendQueue(ctx context.Context, chat string, seen *watch.Seen, seller string) (watch.Result, error) {
+	user, _ := b.people.Get(chat)
+	searches, _ := watched(user, "")
+	var notify watch.Notifier
+	if b.bot != nil {
+		notify = &messenger{bot: b.bot.To(chat)}
+	}
+	opt := watch.Options{MaxAlerts: b.cfg.WatchMaxAlerts, MutedSeller: mutedSeller(b.people, chat), OnlySeller: seller}
+	catalogue := watch.NewCatalogue(newClient(b.cfg), b.cfg.WatchMinPause, b.cfg.WatchMaxPause)
+	res := watch.SendQueue(ctx, catalogue, seen, searches, notify, opt, b.log)
+	if len(res.Failures) > 0 {
+		return res, fmt.Errorf("%s", res.Failures[0].Error)
+	}
+	return res, nil
 }
 
 func (b *botState) dropHeld(chat string) (string, *telegram.Keyboard, error) {

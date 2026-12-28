@@ -136,7 +136,7 @@ func (b *botState) onPanel(ctx context.Context, press commands.Press, view strin
 		}
 		notice = "🔔 Activada " + search.Name
 		if search.Muted {
-			notice = "🔕 Silenciada " + search.Name
+			notice = "Silenciada " + search.Name
 		}
 		p = b.searchPanel(chat, id, "")
 	case viewRename:
@@ -192,7 +192,7 @@ func (b *botState) homePanel(chat, note string) panel {
 	}
 	return panel{text: t.String(), keys: &telegram.Keyboard{Rows: [][]telegram.Button{
 		{nav("➕ Nueva búsqueda", viewNew), nav("📋 Mis búsquedas", viewList)},
-		{nav("🔄 Buscar ahora", viewCheck), nav("🤫 Vendedores", viewSellers)},
+		{nav("🔄 Buscar ahora", viewCheck), nav("Vendedores", viewSellers)},
 		{nav("❓ Ayuda", viewHelp)},
 	}}}
 }
@@ -216,7 +216,7 @@ func (b *botState) listPanel(chat, note string) panel {
 		keys.Rows = append(keys.Rows, []telegram.Button{nav("➕ Nueva búsqueda", viewNew)})
 	}
 	if muted := user.MutedSellerCount(time.Now()); muted > 0 {
-		keys.Rows = append(keys.Rows, []telegram.Button{nav(fmt.Sprintf("🤫 Vendedores silenciados (%d)", muted), viewSellers)})
+		keys.Rows = append(keys.Rows, []telegram.Button{nav(fmt.Sprintf("Vendedores silenciados (%d)", muted), viewSellers)})
 	}
 	keys.Rows = append(keys.Rows, menuRow())
 	return panel{text: t.String(), keys: keys}
@@ -374,7 +374,7 @@ func (b *botState) sellersPanel(chat string, now time.Time) panel {
 	}
 	if len(ids) == 0 {
 		return panel{
-			text: "🤫 <b>No tienes vendedores silenciados</b>\n<i>Pulsa 🤫 Vendedor en un anuncio para silenciarlo.</i>",
+			text: "<b>No tienes vendedores silenciados</b>\n<i>Pulsa 🔕 Silenciar en un anuncio para silenciar a quien lo vende.</i>",
 			keys: &telegram.Keyboard{Rows: [][]telegram.Button{menuRow()}},
 		}
 	}
@@ -391,7 +391,7 @@ func (b *botState) sellersPanel(chat string, now time.Time) panel {
 		keys.Rows = append(keys.Rows, []telegram.Button{{Text: "🔔 Quitar todos", Data: buttonUnmuteSellers}})
 	}
 	keys.Rows = append(keys.Rows, menuRow())
-	return panel{text: "🤫 <b>Vendedores silenciados</b>\n<i>Pulsa uno para activarlo o silenciarlo</i>", keys: keys}
+	return panel{text: "<b>Vendedores silenciados</b>\n<i>Pulsa uno para activarlo o silenciarlo</i>", keys: keys}
 }
 
 // legacyViews sends the buttons of messages sent before the panel to the view that replaced them.

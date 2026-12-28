@@ -1,0 +1,124 @@
+package watch
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+)
+
+// flooded answers a search already seeded with a seller's old listings, one over the limit of 3.
+func flooded(t *testing.T) (*fakeWallapop, func(*recorder, Options) Result, Options, *Seen) {
+	t.Helper()
+	searches := []Search{newSearch("s1", "escape")}
+	fake := &fakeWallapop{}
+	client, opt := newWatcher(t, fake)
+	opt.BulkSeller, opt.Drop = 3, 0.05
+	seen, _ := LoadSeen(t.TempDir())
+	for i := range 4 {
+		it := newItem(fmt.Sprintf("old%d", i), fmt.Sprintf("tubo%d marca%d", i, i), float64(100*(i+1)), 48*time.Hour, "")
+		it.UserID = "shop"
+		fake.items = append(fake.items, it)
+	}
+	run := func(notify *recorder, opt Options) Result {
+		return Run(context.Background(), client, seen, searches, notify, opt, quiet())
+	}
+	first := &recorder{}
+	run(first, opt)
+	if len(first.bulk) != 0 {
+		t.Fatalf("the silent first round asked about %v", first.bulk)
+	}
+	return fake, run, opt, seen
+}
+
+func (f *fakeWallapop) post(id, title, seller string, price float64) {
+	it := newItem(id, title, price, time.Minute, "")
+	it.UserID = seller
+	f.items = append(f.items, it)
+}
+
+func TestABulkSellerIsAskedAboutOnce(t *testing.T) {
+	fake, run, opt, seen := flooded(t)
+	fake.post("n1", "colector largo", "shop", 700)
+	fake.post("n2", "silencioso corto", "person", 60)
+	notify := &recorder{}
+	res := run(notify, opt)
+	if len(notify.bulk) != 1 || notify.bulk[0] != "escape|shop|5" {
+		t.Fatalf("asked %v", notify.bulk)
+	}
+	if len(notify.listings) != 1 || notify.listings[0] != "escape|silencioso corto" || res.FromBulkSellers != 1 {
+		t.Fatalf("announced %v, %d kept aside", notify.listings, res.FromBulkSellers)
+	}
+
+	fake.post("n3", "racor inox", "shop", 900)
+	run(notify, opt)
+	if len(notify.bulk) != 1 || len(notify.listings) != 1 {
+		t.Fatalf("asked %v and announced %v before an answer", notify.bulk, notify.listings)
+	}
+	ids := map[string]bool{"s1": true}
+	if queue := seen.Queue(ids); len(queue) != 0 {
+		t.Fatalf("%d unanswered listings are in the queue", len(queue))
+	}
+
+	seen.AnswerBulk("s1", "shop", false)
+	if queue := seen.Queue(ids); len(queue) != 2 {
+		t.Fatalf("keeping the seller queued %d, expected 2", len(queue))
+	}
+	fake.post("n4", "abrazadera doble", "shop", 1200)
+	run(notify, opt)
+	if len(notify.bulk) != 1 || len(notify.listings) != 2 {
+		t.Fatalf("after keeping: asked %v, announced %v", notify.bulk, notify.listings)
+	}
+}
+
+func TestAPriceDropOfABulkSellerWaitsToo(t *testing.T) {
+	fake, run, opt, _ := flooded(t)
+	fake.items[3].Price.Amount = 200
+	notify := &recorder{}
+	run(notify, opt)
+	if len(notify.cheaper) != 0 || len(notify.bulk) != 1 {
+		t.Fatalf("dropped %v, asked %v", notify.cheaper, notify.bulk)
+	}
+}
+
+func TestAFailedQuestionIsAskedAgain(t *testing.T) {
+	fake, run, opt, _ := flooded(t)
+	fake.post("n1", "colector largo", "shop", 700)
+	if res := run(&recorder{bulkErr: errors.New("down")}, opt); len(res.Failures) != 1 {
+		t.Fatalf("failures %v", res.Failures)
+	}
+	again := &recorder{}
+	run(again, opt)
+	if len(again.bulk) != 1 {
+		t.Fatalf("asked %v", again.bulk)
+	}
+}
+
+// A silence from another button must not leave the seller held back unseen when it ends.
+func TestSilencingElsewhereSettlesTheQuestion(t *testing.T) {
+	fake, run, opt, seen := flooded(t)
+	fake.post("n1", "colector largo", "shop", 700)
+	run(&recorder{}, opt)
+	quietOpt := opt
+	quietOpt.MutedSeller = func(seller string) bool { return seller == "shop" }
+	run(&recorder{}, quietOpt)
+
+	fake.post("n2", "racor inox", "shop", 900)
+	notify := &recorder{}
+	run(notify, opt)
+	if len(notify.listings) != 1 || len(notify.bulk) != 0 || len(seen.Queue(map[string]bool{"s1": true})) != 0 {
+		t.Fatalf("announced %v, asked %v", notify.listings, notify.bulk)
+	}
+}
+
+func TestZeroNeverAsks(t *testing.T) {
+	fake, run, opt, _ := flooded(t)
+	opt.BulkSeller = 0
+	fake.post("n1", "colector largo", "shop", 700)
+	notify := &recorder{}
+	run(notify, opt)
+	if len(notify.listings) != 1 || len(notify.bulk) != 0 {
+		t.Fatalf("announced %v, asked %v", notify.listings, notify.bulk)
+	}
+}

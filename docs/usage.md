@@ -31,10 +31,10 @@ The menu is a single message that changes in place as you move around it (‹ Vo
 | `/nueva <search>` | Same as writing it, or pasting the address |
 | `/busquedas` | One button per search (🔕 when silenced). Opening one shows where and for how much, how many listings it sent, and: open on Wallapop, 🔕 silence or 🔔 activate, 📋 the latest listings, 📤 share, ✏️ rename, 🗑 delete |
 | `/ahora` | Check one search, or all, right now |
-| `/vendedores` | The silenced sellers, named by their last listing, with the time left; each is a switch between 🤫 silenced and 🔔 avisando, and pressing it again puts back the silence it had |
+| `/vendedores` | The silenced sellers, named by their last listing, with the time left; each is a switch between silenced and 🔔 avisando, and pressing it again puts back the silence it had |
 | `/baja` | Leave and delete your searches |
 | `/ayuda` | Help |
 
-Each listing arrives with its photo, price, town, the details Wallapop shows for it (year and km for a motorbike, condition, colour and material for furniture, whether it ships), and its buttons: open it, 📤 share it, and 🔕 Silenciar, which asks in the same message whether to silence that search or 🤫 the seller (for a day, a week, a month or for good). A silenced seller's listings are dropped from every search of that chat, from the next listing on, even in the middle of a round. Details already in the title are left out, and a listing whose details cannot be read is sent without them.
+Each listing arrives with its photo, price, town, the details Wallapop shows for it (year and km for a motorbike, condition, colour and material for furniture, whether it ships), and its buttons: open it, 📤 share it, and 🔕 Silenciar, which asks in the same message whether to silence that search or the seller (for a day, a week, a month or for good). A silenced seller's listings are dropped from every search of that chat, from the next listing on, even in the middle of a round. A seller with more than `WALLA_WATCH_BULK` listings in one search is asked about once, before their next alert: silence them, or keep the alerts. Until you answer, their listings are kept aside and not sent; keeping the alerts sends them. Details already in the title are left out, and a listing whose details cannot be read is sent without them.
 
 Each chat only sees its own searches. Up to `WALLA_MAX_USERS` chats, `WALLA_MAX_SEARCHES` searches each.
