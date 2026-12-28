@@ -35,7 +35,9 @@ type Config struct {
 	WatchMax       time.Duration
 	WatchMaxAge    time.Duration
 	WatchMaxAlerts int
-	WatchPhotos    int
+	// WatchBulk is how many listings in one search make a seller a bulk one; zero never asks.
+	WatchBulk   int
+	WatchPhotos int
 	// SearchPages is read on a deep round. One page is 40 listings.
 	SearchPages int
 	// DeepEvery keeps the prices further down a search watched.
@@ -73,6 +75,7 @@ func Load() (Config, error) {
 		WatchMax:       duration("WALLA_WATCH_MAX", 15*time.Minute),
 		WatchMaxAge:    duration("WALLA_WATCH_MAX_AGE", 24*time.Hour),
 		WatchMaxAlerts: number("WALLA_WATCH_MAX_ALERTS", 10),
+		WatchBulk:      number("WALLA_WATCH_BULK", 20),
 		WatchPhotos:    number("WALLA_WATCH_PHOTOS", 2),
 		SearchPages:    number("WALLA_SEARCH_PAGES", 3),
 		DeepEvery:      duration("WALLA_DEEP_EVERY", time.Hour),

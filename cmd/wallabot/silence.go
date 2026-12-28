@@ -37,7 +37,7 @@ func silenceChoice(search, seller string) [][]telegram.Button {
 	ids := search + ":" + seller
 	choice := []telegram.Button{{Text: "🔎 Esta búsqueda", Data: buttonSilenceSearch + search}}
 	if seller != "" {
-		choice = append(choice, telegram.Button{Text: "🤫 Este vendedor", Data: buttonSilenceSeller + ids})
+		choice = append(choice, telegram.Button{Text: "👤 Este vendedor", Data: buttonSilenceSeller + ids})
 	}
 	return [][]telegram.Button{choice, {{Text: "‹ Cancelar", Data: buttonSilenceBack + ids}}}
 }
@@ -82,7 +82,7 @@ func (b *botState) onSilence(press commands.Press, verb, arg string) (string, *t
 			return err.Error(), nil, nil
 		}
 		return "Silenciada. Se reactiva en Mis búsquedas",
-			underTop(press, []telegram.Button{telegram.Off("🔕 Búsqueda " + search.Name + " silenciada")}), nil
+			underTop(press, []telegram.Button{telegram.Off("Búsqueda " + search.Name + " silenciada")}), nil
 
 	case buttonSilenceFor:
 		if len(arg) < 2 {
@@ -103,7 +103,7 @@ func (b *botState) onSilence(press commands.Press, verb, arg string) (string, *t
 			}
 			b.log.Info("seller muted", "chat", chat, "seller", seller, "for", s.label)
 			return "No te mando nada más de este vendedor " + forHowLong(s),
-				underTop(press, []telegram.Button{telegram.Off("🤫 Vendedor silenciado " + s.label)}), nil
+				underTop(press, []telegram.Button{telegram.Off("Vendedor silenciado " + s.label)}), nil
 		}
 	}
 	return "", nil, nil

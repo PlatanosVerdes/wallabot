@@ -21,6 +21,8 @@ type recorder struct {
 	listings []string
 	cheaper  []string
 	said     []string
+	bulk     []string
+	bulkErr  error
 }
 
 func (r *recorder) Listing(_ context.Context, search Search, item wallapop.SearchItem) error {
@@ -36,6 +38,13 @@ func (r *recorder) Cheaper(_ context.Context, search Search, item wallapop.Searc
 func (r *recorder) Held(_ context.Context, count int) error {
 	r.said = append(r.said, fmt.Sprintf("%d anuncios", count))
 	return nil
+}
+
+func (r *recorder) Bulk(_ context.Context, search Search, sellers []BulkSeller) error {
+	for _, seller := range sellers {
+		r.bulk = append(r.bulk, fmt.Sprintf("%s|%s|%d", search.Name, seller.ID, seller.Count))
+	}
+	return r.bulkErr
 }
 
 type fakeWallapop struct {

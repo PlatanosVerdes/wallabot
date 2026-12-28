@@ -759,7 +759,7 @@ func TestSilencedSellersAreListedByWhatTheySell(t *testing.T) {
 	if !user.SellerMuted(item.UserID, now.Add(29*time.Hour)) || user.SellerMuted(item.UserID, now.Add(31*time.Hour)) {
 		t.Fatalf("muted %v", user.MutedSellers)
 	}
-	if !strings.Contains(off.Rows[1][0].Text, "🤫") || !strings.Contains(notice, "Silenciado hasta") {
+	if strings.Contains(off.Rows[1][0].Text, "Avisando") || !strings.Contains(notice, "Silenciado hasta") {
 		t.Fatalf("after the remute %q %+v", notice, off.Rows)
 	}
 

@@ -375,6 +375,7 @@ func runWatch(ctx context.Context, cfg config.Config, people *users.Store, log *
 		Pages:         cfg.SearchPages,
 		Deep:          r.Deep,
 		DryRun:        r.DryRun,
+		BulkSeller:    cfg.WatchBulk,
 	}
 
 	bot := telegram.New(cfg.TelegramToken, cfg.TelegramChat)
@@ -483,6 +484,10 @@ func (m *messenger) Held(ctx context.Context, count int) error {
 	return m.bot.Text(ctx, heldText(count), heldKeys())
 }
 
+func (m *messenger) Bulk(ctx context.Context, search watch.Search, sellers []watch.BulkSeller) error {
+	return m.bot.Text(ctx, bulkText(search, sellers), bulkKeys(search, sellers))
+}
+
 type printer struct{ chat string }
 
 func (p printer) Listing(_ context.Context, search watch.Search, item wallapop.SearchItem) error {
@@ -504,6 +509,12 @@ func (p printer) Cheaper(_ context.Context, search watch.Search, item wallapop.S
 func (p printer) Held(_ context.Context, count int) error {
 	fmt.Println("--- to", p.chat)
 	fmt.Println(heldText(count))
+	return nil
+}
+
+func (p printer) Bulk(_ context.Context, search watch.Search, sellers []watch.BulkSeller) error {
+	fmt.Println("--- to", p.chat)
+	fmt.Println(bulkText(search, sellers))
 	return nil
 }
 
