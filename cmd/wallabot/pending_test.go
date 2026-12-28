@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -76,7 +77,7 @@ func TestAnAnswerSurvivesARestart(t *testing.T) {
 	item := spamListing()
 	search := holdOne(t, b, item, time.Now(), true)
 	data := buttonBulkKeep + search.ID + ":" + item.UserID
-	if err := b.people.AddPending(ownerChat, users.Pending{Data: data, At: time.Now()}); err != nil {
+	if err := b.people.AddPending(ownerChat, users.Pending{Data: data, At: time.Now()}, ""); err != nil {
 		t.Fatal(err)
 	}
 	again, err := loadUsers(b.cfg)
@@ -105,5 +106,107 @@ func TestANoKeepsWhatCameAfterIt(t *testing.T) {
 	b.work.Wait()
 	if queue, sent := queued(b, search); queue != 1 || sent != 0 {
 		t.Fatalf("queue %d, sent %d", queue, sent)
+	}
+}
+
+func TestTheLastOfTwoOppositeAnswersWins(t *testing.T) {
+	for _, last := range []string{buttonBulkSilence, buttonBulkKeep} {
+		b := newBot(t)
+		item := spamListing()
+		search := holdOne(t, b, item, time.Now(), true)
+		ids := search.ID + ":" + item.UserID
+		first := map[string]string{buttonBulkSilence: buttonBulkKeep, buttonBulkKeep: buttonBulkSilence}[last]
+
+		watching.Lock()
+		_, _, err1 := b.onButton(context.Background(), ownerChat, first+ids)
+		_, _, err2 := b.onButton(context.Background(), ownerChat, last+ids)
+		watching.Unlock()
+		if err1 != nil || err2 != nil {
+			t.Fatal(err1, err2)
+		}
+		b.work.Wait()
+		user, _ := b.people.Get(ownerChat)
+		_, sent := queued(b, search)
+		if silenced := last == buttonBulkSilence; user.SellerMuted(item.UserID, time.Now()) != silenced || (sent == 0) != silenced {
+			t.Fatalf("%s last: muted %v, sent %d", last, user.MutedSellers, sent)
+		}
+	}
+}
+
+func TestAnsweringAboutADeletedSearch(t *testing.T) {
+	b := newBot(t)
+	item := spamListing()
+	search := holdOne(t, b, item, time.Now(), true)
+	if _, err := b.people.Delete(ownerChat, search.ID); err != nil {
+		t.Fatal(err)
+	}
+	ids := search.ID + ":" + item.UserID
+	_, keys, err := b.onButton(context.Background(), ownerChat, buttonBulkKeep+ids)
+	if err != nil || keys.Rows[0][0].Text != "Esa búsqueda ya no existe" {
+		t.Fatalf("keeping answered %+v, %v", keys, err)
+	}
+	if _, _, err := b.onButton(context.Background(), ownerChat, buttonBulkSilence+ids); err != nil {
+		t.Fatal(err)
+	}
+	b.work.Wait()
+	if user, _ := b.people.Get(ownerChat); !user.SellerMuted(item.UserID, time.Now()) {
+		t.Fatal("the seller was not silenced")
+	}
+}
+
+func TestAYesForASilencedSearchKeepsTheQuestion(t *testing.T) {
+	b := newBot(t)
+	search := holdOne(t, b, spamListing(), time.Now(), false)
+	_, _ = b.people.SetMuted(ownerChat, search.ID, true)
+	notice, keys, err := b.onButton(context.Background(), ownerChat, buttonSendHeld)
+	if err != nil || keys != nil || notice == "" {
+		t.Fatalf("answered %q, %+v, %v", notice, keys, err)
+	}
+	if queue, _ := queued(b, search); queue != 1 {
+		t.Fatalf("queue %d", queue)
+	}
+}
+
+func TestLeavingDuringARoundRemovesTheFolderAfterIt(t *testing.T) {
+	for _, comesBack := range []bool{false, true} {
+		b := newBot(t)
+		holdOne(t, b, spamListing(), time.Now(), false)
+		watching.Lock()
+		_, keys, err := b.onButton(context.Background(), ownerChat, buttonLeave)
+		gone := mutedSeller(b.people, ownerChat)("anybody")
+		if comesBack {
+			_, _ = b.people.Request(ownerChat, "me", true, time.Now())
+		}
+		watching.Unlock()
+		if err != nil || keys == nil || !gone {
+			t.Fatalf("leaving answered %+v, %v; alerts stop: %v", keys, err, gone)
+		}
+		b.work.Wait()
+		if _, err := os.Stat(userDir(b.cfg, ownerChat)); os.IsNotExist(err) == comesBack {
+			t.Fatalf("comes back %v: folder %v", comesBack, err)
+		}
+	}
+}
+
+func TestARestartRemovesTheFolderOfWhoLeft(t *testing.T) {
+	b := newBot(t)
+	holdOne(t, b, spamListing(), time.Now(), false)
+	_ = b.people.Remove(ownerChat)
+	if err := os.WriteFile(filepath.Join(userDir(b.cfg, ownerChat), leftMark), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b.resume(context.Background())
+	if _, err := os.Stat(userDir(b.cfg, ownerChat)); !os.IsNotExist(err) {
+		t.Fatalf("the folder is still there: %v", err)
+	}
+}
+
+func TestABrokenPendingAnswerDoesNotCrash(t *testing.T) {
+	b := newBot(t)
+	holdOne(t, b, spamListing(), time.Now(), false)
+	_ = b.people.AddPending(ownerChat, users.Pending{Data: "x"}, "")
+	b.resume(context.Background())
+	if user, _ := b.people.Get(ownerChat); len(user.Pending) != 0 {
+		t.Fatalf("pending %v", user.Pending)
 	}
 }

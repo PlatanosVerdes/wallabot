@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/PlatanosVerdes/wallabot/internal/users"
@@ -10,8 +12,9 @@ import (
 
 // later answers a press at once and leaves its work for when the round in progress ends.
 // The answer is stored first, so a restart in between does not lose it.
-func (b *botState) later(ctx context.Context, chat, data string) error {
-	if err := b.people.AddPending(chat, users.Pending{Data: data, At: time.Now()}); err != nil {
+// instead is the other button of the same question, which the last press overrules.
+func (b *botState) later(ctx context.Context, chat, data, instead string) error {
+	if err := b.people.AddPending(chat, users.Pending{Data: data, At: time.Now()}, instead); err != nil {
 		return err
 	}
 	b.work.Add(1)
@@ -22,12 +25,45 @@ func (b *botState) later(ctx context.Context, chat, data string) error {
 	return nil
 }
 
-// resume applies the answers a restart left halfway.
+// resume finishes what a restart left halfway: the answers, and the folders of chats that left.
 func (b *botState) resume(ctx context.Context) {
 	for _, user := range b.people.Active() {
 		if len(user.Pending) > 0 {
 			b.applyPending(ctx, user.Chat)
 		}
+	}
+	marks, _ := filepath.Glob(filepath.Join(userDir(b.cfg, "*"), leftMark))
+	for _, mark := range marks {
+		b.removeLeft(filepath.Base(filepath.Dir(mark)))
+	}
+}
+
+// leftMark is a file in the folder of a chat that left, so a restart still removes it.
+const leftMark = "left"
+
+// forget removes what was seen for a chat that left, once no round can write it back.
+func (b *botState) forget(chat string) {
+	dir := userDir(b.cfg, chat)
+	if err := os.WriteFile(filepath.Join(dir, leftMark), nil, 0o644); err != nil && !os.IsNotExist(err) {
+		b.log.Error("could not mark the folder of a chat that left", "chat", chat, "err", err)
+	}
+	b.work.Add(1)
+	go func() {
+		defer b.work.Done()
+		b.removeLeft(chat)
+	}()
+}
+
+func (b *botState) removeLeft(chat string) {
+	watching.Lock()
+	defer watching.Unlock()
+	dir := userDir(b.cfg, chat)
+	if _, back := b.people.Get(chat); back {
+		_ = os.Remove(filepath.Join(dir, leftMark))
+		return
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		b.log.Error("could not remove what was seen for a chat that left", "chat", chat, "err", err)
 	}
 }
 
@@ -51,6 +87,9 @@ func (b *botState) applyPending(ctx context.Context, chat string) {
 }
 
 func (b *botState) apply(ctx context.Context, user users.User, pending users.Pending) error {
+	if len(pending.Data) < 2 {
+		return nil
+	}
 	seen, err := watch.LoadSeen(userDir(b.cfg, user.Chat))
 	if err != nil {
 		return err

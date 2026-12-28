@@ -95,16 +95,23 @@ func (b *botState) onBulk(ctx context.Context, press commands.Press, silence boo
 	if seller == "" {
 		return "", nil, nil
 	}
-	if _, err := b.people.Search(chat, id); err != nil {
-		return err.Error(), nil, nil
+	// Without its search there is nothing to keep, but silencing the seller still makes sense.
+	if _, err := b.people.Search(chat, id); err != nil && !silence {
+		return "", bulkAnswered(press, "Esa búsqueda ya no existe"), nil
 	}
 	if silence {
 		// The silence itself is read live, even by a round in progress.
 		if err := b.people.MuteSeller(chat, seller, time.Time{}, time.Now()); err != nil {
 			return "", nil, err
 		}
+	} else if err := b.people.UnmuteSeller(chat, seller); err != nil {
+		return "", nil, err
 	}
-	if err := b.later(ctx, chat, press.Data); err != nil {
+	instead := buttonBulkSilence + arg
+	if silence {
+		instead = buttonBulkKeep + arg
+	}
+	if err := b.later(ctx, chat, press.Data, instead); err != nil {
 		return "", nil, err
 	}
 	if silence {

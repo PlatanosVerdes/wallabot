@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -569,17 +568,10 @@ func (b *botState) onPress(ctx context.Context, press commands.Press) (string, *
 		return "Silenciada. Se reactiva en Mis búsquedas", done, nil
 
 	case buttonLeave:
-		// A round in progress would write this chat's folder back after it is removed.
-		if !watching.TryLock() {
-			return commands.ErrBusy.Error(), nil, nil
-		}
-		defer watching.Unlock()
 		if err := b.people.Remove(chat); err != nil {
 			return "", nil, err
 		}
-		if err := os.RemoveAll(userDir(b.cfg, chat)); err != nil {
-			b.log.Error("could not remove what was seen for a chat that left", "chat", chat, "err", err)
-		}
+		b.forget(chat)
 		b.log.Info("a chat left", "chat", chat)
 		return "Hecho", &telegram.Keyboard{Rows: [][]telegram.Button{{telegram.Off("👋 Hecho, hasta pronto")}}}, nil
 
@@ -770,14 +762,21 @@ func (b *botState) onHeld(ctx context.Context, press commands.Press, send bool) 
 	for _, search := range user.Searches {
 		ids[search.ID] = true
 	}
-	outcome := "Vale, no te los mando"
+	active := map[string]bool{}
+	searches, _ := watched(user, "")
+	for _, search := range searches {
+		active[search.ID] = true
+	}
+	outcome, instead := "Vale, no te los mando", buttonSendHeld
 	switch {
 	case len(seen.Queue(ids)) == 0:
 		return "", &telegram.Keyboard{Rows: [][]telegram.Button{{telegram.Off("Ya no queda ninguno")}}}, nil
+	case send && len(seen.Queue(active)) == 0:
+		return "Tienes esa búsqueda silenciada. Actívala y vuelve a pulsar Sí", nil, nil
 	case send:
-		outcome = "Vale, te los mando"
+		outcome, instead = "Vale, te los mando", buttonDropHeld
 	}
-	if err := b.later(ctx, chat, press.Data); err != nil {
+	if err := b.later(ctx, chat, press.Data, instead); err != nil {
 		return "", nil, err
 	}
 	return "", &telegram.Keyboard{Rows: [][]telegram.Button{{telegram.Off(outcome)}}}, nil

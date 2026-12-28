@@ -362,8 +362,8 @@ func (s *Store) MuteSeller(chat, seller string, until, now time.Time) error {
 	return s.save()
 }
 
-// AddPending ignores a second press of the same button.
-func (s *Store) AddPending(chat string, pending Pending) error {
+// AddPending ignores a second press of the same button, and replaces an answer to the same question.
+func (s *Store) AddPending(chat string, pending Pending, instead string) error {
 	if err := s.lock(); err != nil {
 		s.mu.Unlock()
 		return err
@@ -373,12 +373,16 @@ func (s *Store) AddPending(chat string, pending Pending) error {
 	if !ok {
 		return ErrUnknown
 	}
+	var kept []Pending
 	for _, other := range user.Pending {
 		if other.Data == pending.Data {
 			return nil
 		}
+		if other.Data != instead {
+			kept = append(kept, other)
+		}
 	}
-	user.Pending = append(user.Pending, pending)
+	user.Pending = append(kept, pending)
 	return s.save()
 }
 

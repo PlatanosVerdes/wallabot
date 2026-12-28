@@ -122,3 +122,36 @@ func TestZeroNeverAsks(t *testing.T) {
 		t.Fatalf("announced %v, asked %v", notify.listings, notify.bulk)
 	}
 }
+
+// The message may have been deleted, and its listings must not wait unseen for ever.
+func TestAnIgnoredQuestionIsRepeatedAfterAWeek(t *testing.T) {
+	fake, run, opt, seen := flooded(t)
+	fake.post("n1", "colector largo", "shop", 700)
+	notify := &recorder{}
+	run(notify, opt)
+	seen.setBulk("s1", "shop", bulkAsked+time.Now().Add(-8*24*time.Hour).Format(time.RFC3339))
+	fake.post("n2", "racor inox", "shop", 900)
+	run(notify, opt)
+	if len(notify.bulk) != 2 || len(notify.listings) != 0 {
+		t.Fatalf("asked %v, announced %v", notify.bulk, notify.listings)
+	}
+}
+
+func TestARenamedSearchKeepsItsCounts(t *testing.T) {
+	fake := &fakeWallapop{}
+	client, opt := newWatcher(t, fake)
+	opt.BulkSeller = 3
+	seen, _ := LoadSeen(t.TempDir())
+	for i := range 4 {
+		it := newItem(fmt.Sprintf("old%d", i), fmt.Sprintf("tubo%d marca%d", i, i), float64(100*(i+1)), 48*time.Hour, "")
+		it.UserID = "shop"
+		fake.items = append(fake.items, it)
+	}
+	Run(context.Background(), client, seen, []Search{newSearch("s1", "escape")}, &recorder{}, opt, quiet())
+	fake.post("n1", "colector largo", "shop", 700)
+	notify := &recorder{}
+	Run(context.Background(), client, seen, []Search{newSearch("s1", "tubos")}, notify, opt, quiet())
+	if len(notify.bulk) != 1 || len(notify.listings) != 0 {
+		t.Fatalf("asked %v, announced %v", notify.bulk, notify.listings)
+	}
+}

@@ -197,7 +197,7 @@ func Run(ctx context.Context, client Searcher, seen *Seen, searches []Search, no
 		// Oldest first, so Telegram gets them in the order they were posted.
 		sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt < items[j].CreatedAt })
 
-		counts := seen.sellerCounts(search.Name)
+		counts := seen.sellerCounts(search)
 		for _, item := range items {
 			if item.UserID != "" && !seen.Known(item.ID) {
 				counts[item.UserID]++
@@ -205,15 +205,13 @@ func Run(ctx context.Context, client Searcher, seen *Seen, searches []Search, no
 		}
 		// hold keeps a bulk seller's listing aside until the chat answers about them.
 		hold := func(item wallapop.SearchItem) bool {
-			if opt.BulkSeller <= 0 || counts[item.UserID] <= opt.BulkSeller {
+			if opt.BulkSeller <= 0 || seen.Bulk[bulkKey(search.ID, item.UserID)] == bulkAnswered {
 				return false
 			}
-			switch seen.Bulk[bulkKey(search.ID, item.UserID)] {
-			case bulkAnswered:
+			if counts[item.UserID] <= opt.BulkSeller && !seen.bulkPending(search.ID, item.UserID) {
 				return false
-			case "":
-				seen.setBulk(search.ID, item.UserID, bulkToAsk)
 			}
+			seen.noteBulk(search.ID, item.UserID, now)
 			log.Info("bulk seller", "title", item.Title, "seller", item.UserID, "listings", counts[item.UserID], "search", search.Name)
 			seen.Hold(item, search.ID)
 			res.FromBulkSellers++
@@ -285,13 +283,16 @@ func Run(ctx context.Context, client Searcher, seen *Seen, searches []Search, no
 				announce(search, item)
 			}
 		}
+		for _, item := range items {
+			seen.tag(item.ID, search.ID)
+		}
 		if sellers := seen.bulkToAsk(search.ID, counts); len(sellers) > 0 && notify != nil {
 			if err := notify.Bulk(ctx, search, sellers); err != nil {
 				log.Error("could not ask about the bulk sellers", "search", search.Name, "err", err)
 				res.Failures = append(res.Failures, Failure{Search: search.Name, Error: err.Error()})
 			} else {
 				for _, seller := range sellers {
-					seen.setBulk(search.ID, seller.ID, bulkAsked)
+					seen.setBulk(search.ID, seller.ID, bulkAsked+now.Format(time.RFC3339))
 				}
 			}
 		}

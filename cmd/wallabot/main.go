@@ -465,8 +465,9 @@ func watched(user users.User, picked string) ([]watch.Search, int) {
 
 func mutedSeller(people *users.Store, chat string) func(string) bool {
 	return func(seller string) bool {
-		current, _ := people.Get(chat)
-		return current.SellerMuted(seller, time.Now())
+		current, ok := people.Get(chat)
+		// A chat that left during the round gets nothing more.
+		return !ok || current.SellerMuted(seller, time.Now())
 	}
 }
 
